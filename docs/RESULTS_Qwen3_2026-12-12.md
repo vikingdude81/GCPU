@@ -1,0 +1,165 @@
+# GCPU on X99 — full build, agent E2E, and validation (Qwen3-4B-FP8)
+
+Date: 2026-12-12. Box: X99 (192.168.50.167), ssh key `x99_ed25519`, user `alex-bone`.
+Repo: `~/research/gcpu` @ upstream `ef6cfbf`, local commit `4761668` (Qwen3 compat).
+Source: https://github.com/Generated-Computers/GCPU (Apache-2.0, 43 commits).
+
+---
+
+## 1. Verdict
+
+**It works.** GCPU was built end-to-end on the X99 A2 (sm_86), booted a live GPU-resident
+agent server with Qwen3-4B-FP8, and ran a real multi-turn agent task where every tool call
+executed GPU-resident with correct output. Three validated milestones:
+
+1. **Build** — `make demo`, `make bench-scale`, full `make -j4 ARCH=sm_86` all PASS, zero errors.
+2. **Server** — `gcpu_serve.py` on port 8811 serves `/v1/chat/completions` (correct answers) and `/v1/agent/tasks`.
+3. **Agent E2E** — a write→read→`wc -c` task completed in 3 turns / 3 calls, all placed
+   **GPU**, jail: 0, byte count correct (15 bytes).
+
+---
+
+## 2. Toolchain (userspace, NO sudo)
+
+X99 is bare (no gcc/g++/make/nvcc/cmake/bzip2/unzip/conda). Driver 595.99.02 already supports CUDA 12/13, so a toolkit-only userspace install worked.
+
+- micromamba 2.10.0 extracted with existing python (tarfile) into `~/.local/bin`.
+- `~/.local/bin/micromamba create -y -n gcpu -c conda-forge cuda-toolkit=12.8 gxx_linux-64=13 make` (~5 min; gives nvcc 12.8 + gcc 13.4 + make 4.4.1).
+- Build env: `MAMBA_ROOT_PREFIX=$HOME/mamba`, `CPATH=$HOME/mamba/envs/gcpu/include`, `LIBRARY_PATH=$HOME/mamba/envs/gcpu/lib`.
+- gcc/g++ shims in `~/.local/bin` (Triton needs `CC`).
+- vLLM 0.32 in `~/gcpu-env` (torch 2.13.0+cu130; torchvision/torchaudio removed).
+- GPU: 3x NVIDIA A2 (sm_86, 15 GB) + A2000 12 GB. Always `ARCH=sm_86`.
+
+---
+
+## 3. Bench-scale (replication vs vendor A100 claims)
+
+From `~/gcpu_bench_scale.log` (A2, measured):
+
+- CoW fork micro-primitive REPRODUCES: 256 forks of a 128 MiB repo in **0.009 ms** (0.03 µs/branch, 30 B overlay) — vendor 0.008 ms.
+- 128-branch patch matrix (500 files, 3.9 MiB): GCPU **377.8 ms** vs host bwrap+copy 6.96 s (**18.4x faster**); git worktree fork alone 3.74 s (**133.9x**).
+- 1,000 isolated multi-tenant agent tool turns: GCPU plain **4.96 s** (**201.4 turns/s**), encrypted **5.02 s**; host bwrap 9.64 s (**103.7 turns/s, 1.9x slower**). Encrypted adds only ~58 µs/turn overhead; enclave self-test PASS, 0 plaintext host bytes.
+- Vendor's headline 130x multiplier is baseline-dependent — this box's bwrap gives only 1.9x. The honest wins are the µs-scale CoW fork + low encryption overhead.
+
+Scaled projection (their summary): 100,000 daily agent turns → GCPU GPU **8.3 min** vs host bwrap 0.27 h.
+
+---
+
+## 4. Full engine build
+
+`~/.local/bin/micromamba run -n gcpu make -j4 ARCH=sm_86` — completed 2026-12-12 ~14:04, no errors.
+`make bench-scale` needs only sandbox-gpu (no model weights, no core/rvvm).
+Objects live in `sandbox/csrc/obj/`, NOT `sandbox/obj/`.
+
+---
+
+## 5. Serve configuration (Qwen3-4B-FP8)
+
+Model: `~/.cache/huggingface/hub/models--Qwen--Qwen3-4B-FP8/snapshots/96b30dc13593a244a5e59e84687309f53c375cfa` (~5 GB, vocab 151936, bfloat16).
+
+Token table built via `sandbox/py/tok_build.py` from the HF `tokenizer.json`: `sandbox/data/qwen3-4b.sbxt`. Verify with `sandbox/tests/tok_diff.py`.
+
+Working boot command (setsid, detached, log to `~/gcpu_serve.log`):
+```
+SNAP=$(readlink -f ~/.cache/huggingface/hub/models--Qwen--Qwen3-4B-FP8/snapshots/96b30dc13593a244a5e59e84687309f53c375cfa)
+cd ~/research/gcpu && setsid nohup bash -c "export PATH=\$HOME/.local/bin:\$HOME/mamba/envs/gcpu/bin:\$PATH
+ CC=\$HOME/.local/bin/gcc VLLM_USE_FLASHINFER_SAMPLER=0 GCPU_KV_TOKENS=16384;
+ exec ~/gcpu-env/bin/python sandbox/py/frontend/gcpu_serve.py --model $SNAP --gpu 0 --port 8811 --agents 4
+ --gpu-mem 0.90 --decode-buckets 1,2,4,8 --boot-extra \"--adapter vllm32 --agentd-tok $(pwd)/sandbox/data/qwen3-4b.sbxt --max-model-len 4096 --prefill-rows 1,2,4 --verify-sizes 8,16,32,64\"" > ~/gcpu_serve.log 2>&1 < /dev/null &
+```
+Boot ~5 min. Poll `/tmp/gcpu_serve-gcpu_fe_8811/boot.out` for `READY {` and `~/gcpu_serve.log` for `"event": "serving"`. The engine is SIGSTOP'd when idle **BY DESIGN** — an agent task wakes it. The SSH launch call hangs until client timeout (inherited fds); the setsid child survives; poll logs instead.
+
+vLLM boot metrics (A2): load 21.8 s, graph capture 47.8 s, instantiate 0.3 s, model 7.1 GiB, KV 2.25 GiB @16384 tokens, decode graph d1 18.77 ms. 4B-FP8 is comfortable on a 15 GB A2; 8B is tight.
+
+---
+
+## 6. Local patches (commit 4761668) — Qwen3 compat
+
+Upstream hardcodes Qwen4 token/format assumptions; Qwen3 differs. Four guarded patches:
+
+### 6a. KV pool cap (`core/gcpu_core/adapters/vllm32.py`, line ~119)
+`GCPU_KV_TOKENS` env caps the KV pool bytes before `get_kv_cache_configs`. Without it, agentd's 512 MiB-free gate rejects boot on the 15 GB A2 (the agent daemon needs device headroom vLLM doesn't leave).
+```
+if os.environ.get("GCPU_KV_TOKENS"):
+    per_tok = sum(s.page_size_bytes for s in spec.values()) / cfg.cache_config.block_size
+    avail = min(avail, int(int(os.environ["GCPU_KV_TOKENS"]) * per_tok))
+```
+
+### 6b. Token-id enum (`sandbox/csrc/sbx_agent.h`)
+Behind `#ifdef GCPU_QWEN3`, replace upstream Qwen4 ids (248044+) with Qwen3-family (vocab 151k):
+- im_start 151644, im_end 151645, endoftext 151643, tc_start 151657, tc_end 151658, think 151667, think_end 151668.
+
+### 6c. JSON tool-call parser (`sandbox/csrc/sbx_agent.h`)
+Qwen3 emits `{"name": "N", "arguments": {"k": "v"}}` as JSON — upstream parses Qwen4 XML `<function=NAME>`/`<parameter=P>value</parameter>`. Added `sbx_parse_one_json` (in-place string unescaping, `\uXXXX` → UTF-8, `name`/`arguments` key match) + `sbx_parse_any` dispatcher (on leading non-space `{`). String unescape keeps decoded length ≤ encoded length and no consumer re-reads span bytes after parsing.
+
+### 6d. agentd framing (`sandbox/csrc/agentd.cu`)
+- Tool-result role `user` instead of `tool` (Qwen3 has no `tool` role).
+- Generation-prompt suffix `\n\n` after empty think block (Qwen3 nothink template).
+
+### Rebuild
+```
+rm -f sandbox/csrc/obj/*.o && micromamba run -n gcpu make -j4 ARCH=sm_86 NVCC="$HOME/mamba/envs/gcpu/bin/nvcc -DGCPU_QWEN3" sandbox
+```
+Objects in `sandbox/csrc/obj/`; the `-DGCPU_QWEN3` define must be on the NVCC command (Makefile uses `$(NVCC)` in recipes).
+
+---
+
+## 7. Agent E2E results
+
+Task 1 (`39126866853889`): write `notes.txt` + read it back. 3 turns / 4 calls, all placed GPU, jail 0, export 1 file / 15 bytes, wall 4.94 s, final answer correct.
+
+Task 2 (`39126866853890`, ground-truth): write `notes.txt` + `wc -c` via bash tool. 3 turns / 3 calls, all placed GPU, jail 0, byte count **15** correct, wall 2.315 s.
+
+Pre-patch run (task `48058804994049`): 1 turn / 0 calls, wall 64.2 s — model emitted `<tool_call>` JSON but agentd parsed ZERO calls (Qwen4 XML parser mismatch + token-id mismatch); runaway `<|im_end|>` repetition to max tokens. The patch fixed all of it.
+
+**calls_detail** for task 2: `{turn:1, call:0, place:GPU, verdict:allow, exit:0}`, `{turn:1, call:1, place:GPU, verdict:allow, exit:0}`, `{turn:2, call:0, place:GPU, verdict:allow, exit:0}`. All tool calls — write, read, and bash — ran GPU-resident with no jail.
+
+---
+
+## 8. Pitfalls (hard-won)
+
+- **pkill self-kill**: `pkill -f gcpu...` from ssh matches the ssh bash -c's own cmdline → exit 255. Put kill logic in a script file with NO 'gcpu' in its name (`/tmp/kill_engine.sh` using `pkill -f '[g]cpu'`).
+- Nested curl|python quoting over ssh breaks repeatedly — scp client scripts (e.g. `/tmp/agent_groundtruth.sh`) instead of inline.
+- Each agent task has its OWN ephemeral workspace — write+verify ground-truth inside one task.
+- `--verify-sizes` may not appear in READY (`spec_*`=0 → speculative decode off); fine.
+- 8B-FP8 booted but agent memory gate tight; 4B-FP8 is the comfortable config.
+
+---
+
+## 9. Still untested / next
+
+- MCP sandbox lane (`make sandbox-gpu` + `sandbox/py/gcpu_mcp_server.py --local-gpu 0 --encrypted`).
+- HTTP sandbox API `sandbox/py/frontend/gcpu_sandbox_serve.py --gpu 0 --port 8820`.
+- MPS isolation is user-mode but Ampere fault containment needs MIG.
+- RDMA/libibverbs lanes untested (no libibverbs-dev, no ConnectX NIC).
+- Speculative decode stays off (`spec_draft` null, `spec_mtp` 0).
+- Multi-task file continuity won't work (per-task workspace); design around it.
+
+---
+
+## 10. Reproduction (full)
+
+```
+ssh -i ~/.ssh/x99_ed25519 alex-bone@192.168.50.167
+# 1. Toolchain
+export MAMBA_ROOT_PREFIX=$HOME/mamba
+~/.local/bin/micromamba create -y -n gcpu -c conda-forge cuda-toolkit=12.8 gxx_linux-64=13 make
+~/.local/bin/micromamba create -y -n gcpu-env -c conda-forge python=3.11
+~/gcpu-env/bin/pip install vllm==0.32.0
+# 2. Clone + build
+cd ~/research/gcpu && git clone https://github.com/Generated-Computers/GCPU .
+~/.local/bin/micromamba run -n gcpu make demo GPU=0 ARCH=sm_86
+~/.local/bin/micromamba run -n gcpu make bench-scale GPU=0 ARCH=sm_86
+~/.local/bin/micromamba run -n gcpu make -j4 ARCH=sm_86
+# 3. Model + token table
+~/gcpu-env/bin/pip download Qwen/Qwen3-4B-FP8
+python3 sandbox/py/tok_build.py --tokenizer <snapshot>/tokenizer.json --out sandbox/data/qwen3-4b.sbxt
+# 4. Patch (if using Qwen3)
+python3 /tmp/qwen3_compat_v2.py  # sbx_agent.h enum+JSON parser, agentd.cu role+think
+rm -f sandbox/csrc/obj/*.o && micromamba run -n gcpu make -j4 ARCH=sm_86 NVCC="$HOME/mamba/envs/gcpu/bin/nvcc -DGCPU_QWEN3" sandbox
+# 5. Serve
+(see §5 boot command; poll boot.out for READY, serve.log for serving)
+# 6. Agent task
+curl -s -X POST http://127.0.0.1:8811/v1/agent/tasks -H 'content-type: application/json' -d '{"prompt":"...", "profile":"offline", "max_turns":6, "timeout_s":600}'
+# 7. Poll to finished; check calls_detail for place=GPU, jail=0
+```
