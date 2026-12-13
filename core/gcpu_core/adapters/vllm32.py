@@ -89,7 +89,8 @@ class VLLM32Adapter:
                           # GCPU_KV_BLOCK: tokens per attention KV page (vLLM pads small attention pages up to the
                           # recurrent-state page size; a larger block packs more tokens into each page)
                           **({"block_size": int(os.environ["GCPU_KV_BLOCK"])} if os.environ.get("GCPU_KV_BLOCK") else {}),
-                          **({"speculative_config": {"method": "mtp", "num_speculative_tokens": self.spec_k}}
+                          **({"speculative_config": {"method": ("mtp" if self.mtp else "ngram"), "num_speculative_tokens": self.spec_k,
+                           "prompt_lookup_max": max(3, self.spec_k), "prompt_lookup_min": 2}}
                              if self.spec_k else {}))
         self.cfg = cfg = args.create_engine_config()
         cfg.parallel_config.rank = self.rank        # vLLM keys its compile cache by rank
@@ -123,6 +124,12 @@ class VLLM32Adapter:
         kvc.kv_cache_layout = cfg.cache_config.kv_cache_layout
         w.initialize_from_config(kvc)
         self.mr = mr = w.model_runner
+        if self.spec_k and not self.mtp and not hasattr(mr.model_state, "num_accepted_tokens_gpu"):
+            # LOCAL PATCH: ngram spec-decode on DENSE models. The hybrid (Qwen4-style) model state provides a
+            # device-side accepted-tokens buffer that dense states lack; provide one (dense paged attention
+            # ignores it; the gcpu engine uses it for the accepted offset).
+            mr.model_state.num_accepted_tokens_gpu = torch.ones(
+                self.max_tokens, dtype=torch.int32, device=mr.device)
         self.device = mr.device
         self.vocab = cfg.model_config.get_vocab_size()
         if self.tp > 1:

@@ -163,3 +163,45 @@ rm -f sandbox/csrc/obj/*.o && micromamba run -n gcpu make -j4 ARCH=sm_86 NVCC="$
 curl -s -X POST http://127.0.0.1:8811/v1/agent/tasks -H 'content-type: application/json' -d '{"prompt":"...", "profile":"offline", "max_turns":6, "timeout_s":600}'
 # 7. Poll to finished; check calls_detail for place=GPU, jail=0
 ```
+
+---
+
+# Addendum 2026-12-12 (Phase 2): sandbox HTTP API, MCP lane, spec-decode probe
+
+## GPU sandbox HTTP API (`gcpu_sandbox_serve.py`, standalone, no model weights)
+
+Standalone sandbox serve runs on **GPU 2** (`--gpu 2 --port 8820 --api-keys ~/gcpu_sbx_keys.json --max-sessions 512`). Validated via the official SDK (`sandbox/py/gcpu_sdk.py`):
+
+| Test | Result |
+|---|---|
+| Session create / exec (echo, awk, jq, sed, bash scripts) | PASS — all GPU-native, no host processes |
+| Fork | 128 forks in 118 ms wall = **0.92 ms/fork incl. HTTP**; server-side `fork_us` 11-17 µs |
+| CoW isolation | child `sed -i` visible in child, parent byte-identical; per-child files invisible to siblings |
+| diff | real unified diff generated on GPU |
+| Tenant auth | missing/wrong key → HTTP 401; quotas enforced (default 32/tenant, `--api-keys` JSON raises per-tenant `max_sessions`) |
+| **Encrypted enclave** | X25519 + ChaCha20-Poly1305 sealed exec/put/fork all PASS; `aead_rejects: 0`; branch CoW works inside enclave |
+
+Findings (upstream issues):
+- **No `DELETE /v1/sandbox/sessions` route** — HTTP API has no way to release a session; leaked sessions exhaust the tenant quota (hit at 32). The MCP lane *does* expose `sandbox_destroy`. Restart is the only HTTP-side reclaim.
+- `gcpu_serve.py` watchdog crashes on boot failure: `TypeError: %d format: a real number is required, not NoneType` reading `/proc/<pid>/stat` with pid None — crash handling not robust.
+
+## MCP lane (`gcpu_mcp_server.py --local-gpu 2`)
+
+Full E2E over **stdio JSON-RPC**: `initialize` → `tools/list` (9 tools: sandbox_create/fork/exec/run_python/put_file/read_file/diff/destroy/attestation) → `create` → `exec` (exit 0, **gpu_us 247 µs**, wall 43 ms incl. session create) → `fork` (17.4 µs) → child edit (`sed -i`) → parent untouched. This is the drop-in "GPU-resident tool backend" integration surface for any MCP-capable agent (Hermes included).
+
+## Speculative decode: DEAD END on dense models (documented limitation)
+
+`--spec-ngram 3` (boot-extra) crash chain, fixed step by step:
+1. vllm32 adapter hardcoded vLLM `speculative_config method "mtp"` even for ngram → vLLM 0.32 raises `Unsupported speculative method: 'mtp'` for Qwen3. **Patch**: route to `"ngram"` (+prompt_lookup_max/min) when `not self.mtp`.
+2. `DefaultModelState` has no `num_accepted_tokens_gpu` (a Qwen4-hybrid state buffer). **Patch**: create the int32 buffer when `spec_k and not mtp`.
+3. Engine ABI then rejects: `engine.cu:2229` — "hybrid speculation: at most the adapter's spec_k drafts (its state blocks per request - 1)". Spec rows are **structurally tied to recurrent state blocks** which dense models do not have. Not patchable without engine.cu surgery.
+
+Conclusion: **GCPU spec decode is hybrid-Qwen4-only today**. Both adapter patches are committed as guarded/inert experiments. Decode baseline stands at **48.1 tok/s** (single stream, Qwen3-4B-FP8, RTX A2, no spec).
+
+Pitfall (recurred): `pkill -f '[g]cpu'` matches **any** ssh command whose text contains a `research/gcpu` path — never run kill_engine.sh and a gcpu-path command in the same ssh invocation.
+
+## Ops state after Phase 2
+
+- `:8811` model+agentd (no-spec, validated config) — re-verified post-churn: chat 17*23→391; ground-truth agent task 3 turns/3 calls all-GPU, byte count 15.
+- `:8820` sandbox API with tenant auth (`sk-x99-lab-7f3a`, tenant `lab`, quota 256).
+- Helpers: `/tmp/relaunch_plain.sh`, `/tmp/relaunch_spec.sh` (spec experiments), `/tmp/start_sbx.sh`, `/tmp/stop8820.sh`, `/tmp/sbx_fork_bench2.py`, `/tmp/mcp_smoke2.py`.
