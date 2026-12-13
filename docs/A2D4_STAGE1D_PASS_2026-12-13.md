@@ -20,3 +20,21 @@ production-baseline rep.
 
 Before the fix the same harness scored 0/4 every rep (fabricated finals + 40-call loops)
 — the A2-D4 corrigendum's exact-answer assertion (0b2a2ce) is what exposed the dead jail.
+
+## UPDATE 2026-12-13 15:19 — production userns cohort CLOSED
+
+`kernel.apparmor_restrict_unprivileged_userns=0` set via console (runtime-only; reverts
+on reboot). Two runs under the real userns path (`logs/stage1d/run_userns.log`,
+`run_userns2.log`):
+
+- run 1: A2d 3/3 ASSERT 4/4 PASS; A2000d BOOT_TIMEOUT — `agentd: 0.8 GiB free; 4 agents
+  need 0.6 GiB`. Classified **INVALID_INFRA**: an interactive graphical session had
+  logged in at 14:42 and was holding ~0.5 GiB on the A2000 (identical config booted
+  clean at 14:16 and 15:17). Not a jail/userns finding.
+- run 2 (after desktop logout, A2000 freed 567→148 MiB): **A2d 3/3 + A2000d 3/3, all
+  ASSERT 4/4 exact, jail_exit1=0, jail_ok=45/30.**
+
+Production-path totals: **24/24 task finals exact, 75 jail execs, zero exit=1.**
+Stage-1 acceptance is CLOSED on the production jail path for both cards. Ops rule:
+check `who` + per-GPU `memory.used` before A2000 cells — a desktop login is enough to
+fail agentd prepare on the 12 G card.
