@@ -268,6 +268,15 @@ class Jail:
         """seccomp: "allow" (default, allow-list) or "deny" (the original denylist)."""
         self.net_sock = net_sock
         self.seccomp = seccomp
+        # GCPU_JAIL_NO_USERNS=1: hosts where AppArmor denies unprivileged user
+        # namespaces (kernel.apparmor_restrict_unprivileged_userns=1, e.g. X99)
+        # cannot run jail.py's outer `unshare --user` wrapper, which silently
+        # fails every exec with exit=1.  In fallback mode bwrap runs directly
+        # (setuid helper supplies the namespaces) and the workspace is a plain
+        # directory instead of a size-limited tmpfs.  Namespaces, seccomp BPF,
+        # rlimits and the fake /etc are unchanged; only the per-jail disk cap
+        # is lost.  Runs under this mode must be labelled jail_fallback.
+        self.userns = os.environ.get("GCPU_JAIL_NO_USERNS", "0") != "1"
         self.lim = dict(nproc=256, as_bytes=8 << 30, cpu_s=120, fsize=1 << 30, nofile=1024, wall_s=120,
                         disk="1g")
         self.lim.update(limits or {})
@@ -385,8 +394,17 @@ exit $rc
         inner = ["env", "-i", "prlimit", "--nproc=%d" % (self._uid_tasks() + L["nproc"]),
                  "--as=%d" % L["as_bytes"], "--cpu=%d" % L["cpu_s"], "--fsize=%d" % L["fsize"],
                  "--nofile=%d" % L["nofile"], "--core=0"] + self.argv(cmd, fd, shell)
-        outer = ["unshare", "--user", "--map-root-user", "--mount", "--", "/bin/sh", "-c", self.OUTER, "outer",
-                 self.mnt, stage, L["disk"]] + inner
+        if self.userns:
+            outer = ["unshare", "--user", "--map-root-user", "--mount", "--", "/bin/sh", "-c", self.OUTER, "outer",
+                     self.mnt, stage, L["disk"]] + inner
+        else:
+            # fallback: no outer userns stage (AppArmor deny) -- unpack the
+            # snapshot into the plain workspace dir and run bwrap directly
+            subprocess.run(["rm", "-rf", self.mnt])
+            os.makedirs(self.mnt)
+            with tarfile.open(os.path.join(stage, "in.tar")) as tf:
+                tf.extractall(self.mnt, filter="data")
+            outer = inner
         t0 = time.time()
         p = subprocess.Popen(outer, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                              stderr=subprocess.PIPE, pass_fds=(fd,), start_new_session=True, env={})
@@ -398,6 +416,11 @@ exit $rc
             os.killpg(p.pid, signal.SIGKILL)
             out, err = p.communicate()
             killed = True
+        if not self.userns:
+            # OUTER normally runs sync.py inside the ns with cwd=workspace;
+            # do the equivalent on the host for fallback mode
+            subprocess.run(["/usr/bin/python3", "-I", os.path.join(stage, "sync.py"), stage],
+                           cwd=self.mnt, env={})
         changed, deleted = {}, []
         try:
             with tarfile.open(os.path.join(stage, "out.tar")) as tf:
