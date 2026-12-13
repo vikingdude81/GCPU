@@ -1196,13 +1196,29 @@ extern "C" size_t agentd_region_bytes(uint32_t ntask, uint32_t task_bytes, uint3
 // Phase 1 (before the engine's resident loop is launched: allocations, copies and the stack limit would wait
 // for an idle device afterwards): claim a lane, create the region, load tables, carve the agents.
 // shm_name: the agentd region (/dev/shm/<shm_name>); engine_shm: the engine region's host pointer.
-// Workers: AGENTD_WORKERS (default 4) worker blocks next to the dispatcher block.
+// Workers: AGENTD_WORKERS = explicit worker-block count (power-user override), unset/0 = auto: an SM-aware
+// cap. Each resident agd block has a register footprint that fills one Ampere SM register file (256 threads x
+// ~254 regs ~ 65K of 65,536), so workers+dispatcher must stay a small fraction of multiProcessorCount or the
+// inference kernels starve (GA107/A2 with 10 SMs deadlocks at 4 workers; see docs/MULTI_ENGINE_2026-12-13.md).
 extern "C" int agentd_prepare(void *engine_shm, const char *shm_name, const char *tok_path, uint32_t max_agents, uint32_t think,
                             uint32_t ino, uint64_t data_bytes, uint64_t arena_bytes, uint32_t max_turn_tokens, void **out) {
     if (max_agents > AGD_MAX_AGENTS) max_agents = AGD_MAX_AGENTS;
     if (max_agents == 0) max_agents = 1;
     const char *wenv = getenv("AGENTD_WORKERS");
-    uint32_t nworkers = wenv ? (uint32_t)atoi(wenv) : 4u;
+    uint32_t nworkers = wenv ? (uint32_t)atoi(wenv) : 0u;   // 0 = auto (SM-aware)
+    if (nworkers == 0u) {
+        // auto: cap total resident agd blocks (workers + dispatcher) at 20% of the SMs so the engine keeps
+        // headroom: A2/GA107 (10 SM) -> 1 worker; A2000 (26) -> 4; 3060 (28) -> 4; 4070 Ti (60) -> 11.
+        int dev = 0;
+        cudaDeviceProp prop{};
+        if (cudaGetDevice(&dev) == cudaSuccess && cudaGetDeviceProperties(&prop, dev) == cudaSuccess && prop.multiProcessorCount > 0) {
+            uint32_t budget = (uint32_t)prop.multiProcessorCount / 5u;
+            if (budget < 2u) budget = 2u;
+            nworkers = budget - 1u;
+        } else {
+            nworkers = 4u;
+        }
+    }
     if (nworkers < 1) nworkers = 1;
     if (nworkers > AGD_MAX_WORKERS) nworkers = AGD_MAX_WORKERS;
     if (nworkers > max_agents) nworkers = max_agents;
