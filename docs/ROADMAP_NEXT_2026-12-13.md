@@ -17,7 +17,7 @@ and today's acceptance run logged `4 agents ... 1 worker blocks` on A2 and
 |---|---|---|
 | 1 | A2 auto → 1 worker | **PASS** (boot.log `1 worker blocks`) |
 | 2 | A2000 auto → 4 workers | **PASS** (boot.log `4 worker blocks`) |
-| 3 | A2 functional regression, exact answers | **PASS-ish**: 2/4 exact (125025, 142); 2/4 loop to 40-call cap (JAIL placements) |
+| 3 | A2 functional regression, exact answers | **FAIL** (corrected by A2-D4 review): 0/4 exact — 125025 and 142 are wrong answers (true: 125250, 143); 2/4 loop to 40-call cap (JAIL placements) |
 | 4 | A2000 perf vs 6 s pilot | **PASS**: per-task 6–9 s for completing tasks |
 | 5 | Explicit worker-count override preserved | **UNTESTED** |
 | 6 | 100 consecutive tasks, no stalled lane | **UNTESTED** |
@@ -87,3 +87,12 @@ that never matched the JSON `"event": "ready"`. All banked in
 
 Open question kept honest: the swarm loopers and the untested override/soak/
 concurrency arms mean Stage-1 is **5 of 8 green**, not 8 of 8.
+
+> CORRIGENDUM (same day, after the A2-D4 review — see
+> `docs/reviews/chatgpt-a2d4-review-2026-12-13.md`): criterion 3 was scored on
+> model final answers without assertion checking. Re-derivation shows
+> 125025≠125250 and 142≠143, so exact-answer correctness is 0/4 and Stage-1
+> is **4 of 8 green**. The ChatGPT A2-D4 review also found P0 source bugs in
+> the A2-D3 synthetic reproducer (g_smlog[64] OOB writes at 70/170-block
+> grids, shared g_stop flag, multi-writer iteration races) — the cross-arch
+> matrix is EXPLORATORY until a corrected reproducer is rerun.
