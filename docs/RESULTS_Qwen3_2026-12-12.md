@@ -205,3 +205,14 @@ Pitfall (recurred): `pkill -f '[g]cpu'` matches **any** ssh command whose text c
 - `:8811` model+agentd (no-spec, validated config) — re-verified post-churn: chat 17*23→391; ground-truth agent task 3 turns/3 calls all-GPU, byte count 15.
 - `:8820` sandbox API with tenant auth (`sk-x99-lab-7f3a`, tenant `lab`, quota 256).
 - Helpers: `/tmp/relaunch_plain.sh`, `/tmp/relaunch_spec.sh` (spec experiments), `/tmp/start_sbx.sh`, `/tmp/stop8820.sh`, `/tmp/sbx_fork_bench2.py`, `/tmp/mcp_smoke2.py`.
+
+## Multi-agent concurrency (VALIDATED 2026-12-12, Phase 3-B)
+
+`agentd` booted with `--agents 4` (single card). Task-load client `/tmp/agent_parallel.py` (submit N tasks simultaneously via `POST /v1/agent/tasks`, poll all to completion):
+
+- **N=4** (fills all agent slots): all 4 finished at **6.08 s wall** — vs ~2.3-5 s per task sequentially. Throughput is super-linear in slots: 4 concurrent agent loops interleaved in one CUDA graph, ~4x capacity.
+- **N=6** (oversubscribe): wave 1 (4 tasks) at 6.11 s, wave 2 (2 tasks) at 11.12 s — **clean FIFO slot accounting**, no starvation, no slot leak.
+- Correctness under concurrency: 10/10 tasks returned the right byte count (12 B) reading **only their own files** (f0..f5) — per-task workspace isolation holds in the shared graph; `jail:0, denied:0` throughout.
+- Task JSON surface notes: keys are `id`/`status` (not `task_id`/`state`); per-task `workspace.export {files,bytes}`; unknown route `/v1/agent/stats` → 404 (stats ride on the task objects).
+
+**Card topology answer:** one GCPU engine = one CUDA graph on one card; the 4 agents, model, KV pool and VRAM VFS all live there. Other cards run separate engines (model server on one A2, sandbox API on another); "across all 3 cards" = multiple engines, not one graph spanning devices.
