@@ -43,6 +43,7 @@ def parse():
     p.add_argument("--lmem-resize-max", action="store_true")
     p.add_argument("--no-release", action="store_true")
     p.add_argument("--device", type=int, default=0)
+    p.add_argument("--graph-first", action="store_true", help="launch graph before persistent kernel (D3.7)")
     return p.parse_args()
 
 def main():
@@ -198,22 +199,40 @@ def main():
     ev_persist = ck(driver.cuEventCreate(0))
     ev_graph   = ck(driver.cuEventCreate(0))
 
-    if a.blocks > 0:
-        ck(driver.cuLaunchKernel(fP, a.blocks, 1, 1, a.threads, 1, 1, 0, pstream, 0, 0))
-        ck(driver.cuEventRecord(ev_persist, pstream))
+    def launch_persistent():
+        if a.blocks > 0:
+            ck(driver.cuLaunchKernel(fP, a.blocks, 1, 1, a.threads, 1, 1, 0, pstream, 0, 0))
+            ck(driver.cuEventRecord(ev_persist, pstream))
 
     t0 = time.time()
-    if a.mode == "stream":
-        ck(driver.cuLaunchKernel(fpro, 1, 1, 1, 256, 1, 1, 0, gstream, 0, 0))
-        for _ in range(a.iters):
-            ck(driver.cuLaunchKernel(f1, 1, 1, 1, 256, 1, 1, 0, gstream, 0, 0))
-            ck(driver.cuLaunchKernel(f2, 1, 1, 1, 256, 1, 1, 0, gstream, 0, 0))
-            ck(driver.cuLaunchKernel(f3p, 1, 1, 1, 256, 1, 1, 0, gstream, 0, 0))
-        ck(driver.cuLaunchKernel(fepi, 1, 1, 1, 256, 1, 1, 0, gstream, 0, 0))
-        ck(driver.cuEventRecord(ev_graph, gstream))
+    graph_launched = False
+    if a.graph_first:  # D3.7 launch-order control
+        if a.mode == "stream":
+            ck(driver.cuLaunchKernel(fpro, 1, 1, 1, 256, 1, 1, 0, gstream, 0, 0))
+            for _ in range(a.iters):
+                ck(driver.cuLaunchKernel(f1, 1, 1, 1, 256, 1, 1, 0, gstream, 0, 0))
+                ck(driver.cuLaunchKernel(f2, 1, 1, 1, 256, 1, 1, 0, gstream, 0, 0))
+                ck(driver.cuLaunchKernel(f3p, 1, 1, 1, 256, 1, 1, 0, gstream, 0, 0))
+            ck(driver.cuLaunchKernel(fepi, 1, 1, 1, 256, 1, 1, 0, gstream, 0, 0))
+            ck(driver.cuEventRecord(ev_graph, gstream))
+        else:
+            ck(driver.cuGraphLaunch(gexec, gstream))
+            ck(driver.cuEventRecord(ev_graph, gstream))
+        graph_launched = True
+        launch_persistent()
     else:
-        ck(driver.cuGraphLaunch(gexec, gstream))
-        ck(driver.cuEventRecord(ev_graph, gstream))
+        launch_persistent()
+        if a.mode == "stream":
+            ck(driver.cuLaunchKernel(fpro, 1, 1, 1, 256, 1, 1, 0, gstream, 0, 0))
+            for _ in range(a.iters):
+                ck(driver.cuLaunchKernel(f1, 1, 1, 1, 256, 1, 1, 0, gstream, 0, 0))
+                ck(driver.cuLaunchKernel(f2, 1, 1, 1, 256, 1, 1, 0, gstream, 0, 0))
+                ck(driver.cuLaunchKernel(f3p, 1, 1, 1, 256, 1, 1, 0, gstream, 0, 0))
+            ck(driver.cuLaunchKernel(fepi, 1, 1, 1, 256, 1, 1, 0, gstream, 0, 0))
+            ck(driver.cuEventRecord(ev_graph, gstream))
+        else:
+            ck(driver.cuGraphLaunch(gexec, gstream))
+            ck(driver.cuEventRecord(ev_graph, gstream))
 
     def ev_done(ev):
         return driver.cuEventQuery(ev)[0] == driver.CUresult.CUDA_SUCCESS
@@ -317,6 +336,7 @@ def main():
         graph_completed=graph_completed, persistent_exited=persistent_exited,
         gpu_free_probe=gpu_free, probe_error=probe_failed,
         ctx_stack_limit=stack_lim, lmem_resize_max=a.lmem_resize_max,
+        graph_first=a.graph_first,
         reg_persistent=regP, reg_body=reg3, local_body=loc3,
         unique_sms=len(smids), smids=smids, **fin, verdict=verdict)
     print("RESULT " + json.dumps(result), flush=True)
