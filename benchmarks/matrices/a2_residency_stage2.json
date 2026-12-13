@@ -1,0 +1,17 @@
+{
+  "name": "a2_residency_stage2",
+  "cohort": "post-driver-595.112.07",
+  "gpu": {"index": 0, "name": "A2", "expect_uuid_prefix": "GPU-eb3ec976"},
+  "reps": 1,
+  "note": "Targeted 8-cell matrix from ChatGPT review 2026-12-13 (docs/reviews/chatgpt-a2d3-review-2026-12-13.md). 1 rep for discovery; repeat pass/fail pairs x3 after. Known-good control interleaved (S01).",
+  "cells": [
+    {"cell": "S01", "workers": 1, "block_threads": 256, "stack_bytes": 8192,  "mode": "folded",   "role": "control-expected-PASS"},
+    {"cell": "S02", "workers": 2, "block_threads": 256, "stack_bytes": 8192,  "mode": "folded",   "role": "boundary"},
+    {"cell": "S03", "workers": 2, "block_threads": 128, "stack_bytes": 8192,  "role": "D2.4a half-block", "mode": "folded"},
+    {"cell": "S04", "workers": 4, "block_threads": 128, "stack_bytes": 8192,  "mode": "folded",   "role": "half-block x4"},
+    {"cell": "S05", "workers": 2, "block_threads": 256, "stack_bytes": 8192,  "mode": "separate", "role": "topology"},
+    {"cell": "S06", "workers": 2, "block_threads": 256, "stack_bytes": 12288, "mode": "folded",   "role": "LMEM knob"},
+    {"cell": "S07", "workers": 2, "block_threads": 256, "stack_bytes": 16384, "mode": "folded",   "role": "LMEM knob max"},
+    {"cell": "S08", "workers": 2, "block_threads": 128, "stack_bytes": 8192,  "mode": "separate", "role": "half-block topology"}
+  ]
+}
