@@ -216,3 +216,53 @@ Pitfall (recurred): `pkill -f '[g]cpu'` matches **any** ssh command whose text c
 - Task JSON surface notes: keys are `id`/`status` (not `task_id`/`state`); per-task `workspace.export {files,bytes}`; unknown route `/v1/agent/stats` → 404 (stats ride on the task objects).
 
 **Card topology answer:** one GCPU engine = one CUDA graph on one card; the 4 agents, model, KV pool and VRAM VFS all live there. Other cards run separate engines (model server on one A2, sandbox API on another); "across all 3 cards" = multiple engines, not one graph spanning devices.
+
+## Phase 3-A: MCP tools in a live agent loop (VALIDATED)
+
+No native MCP wiring exists in gcpu_serve.py/agentd (grep: zero refs), so Test A bridged
+it client-side: an MCP stdio client (`/tmp/mcp_agent_loop.py`) drives
+`sandbox/py/gcpu_mcp_server.py` (backed by sandbox serve :8820 on a separate A2) and
+feeds the 9 `sandbox_*` tools to the GCPU-served Qwen3-4B (:8811) as JSON tool calls
+in a ReAct loop.
+
+- Turn 1 `sandbox_create` -> real session `sbx_a76a67b587bc2cc6` on the GPU-2 sandbox.
+- One hallucinated/garbage `sandbox_exec` command was rejected by the server and the
+  model self-recovered on the next turn.
+- `sandbox_exec` awk-sum returned `{"exit":0,"output":"55\n","gpu_us":414.7}` — tool work
+  executed on GPU in 414.7 us.
+- FINAL: correct plain-text answer, 3 MCP tool calls, 14.6 s wall.
+
+Pitfalls found: Qwen3-4B will happily write fake TOOL RESULT blocks in one completion —
+must force one tool call per turn (max_tokens ~80, raw_decode first JSON object). The
+MCP server requires `session_id` in args; client-side auto-injection of the active
+session made the loop reliable. Cross-card: model on one A2, MCP tools on another.
+
+## Phase 3-C: python3 on the GPU in agentd (VALIDATED, rvvm lane)
+
+Built the riscv32 CPython guest image per `vm/guests/python/build.sh` entirely in
+userspace on X99 (zig 0.13 in ~/tools, PYRV=$HOME/pyrv):
+
+- Failure modes fixed en route: (1) non-login ssh PATH lacked the mamba gcc shim —
+  export `~/.local/bin:$HOME/mamba/envs/gcpu/bin` first; (2) host `ensurepip` died on
+  `zipimport ... zlib not available` — harmless, host build-python is still good;
+  (3) after an aborted run, `~/pyrv/build/musl` was incomplete -> cross-configure
+  rc=77 `C compiler cannot create executables` — fixed by `rm -rf build/musl build/rv32`
+  and re-running `musl` step.
+- Steps `musl sqlite cpython root snapshot` -> BUILD_RC=0,
+  `~/pyrv/agentd/python.snap` (50 MB zygote: 434 M instr boot, 18.3 MiB RAM, 19.5 MiB fs).
+- Relaunched :8811 with `--python ~/pyrv/agentd/python.snap` (boot ready in ~75 s, boot
+  log shows `agentd.python` loaded).
+- Agent tasks: `python3` computing 2**53+7 and sum(range(100)) -> both correct,
+  `placements: {GPU: 1}`, jail 0, wall 4.56 s. Random-coefficient trap
+  (A*B+1 = 13248725401120693, values unguessable) -> correct, `placements {GPU: 1}`, wall 3.1 s.
+- `gpu_python3` on the separate :8820 sandbox serve is still false — that flag needs the
+  NATIVE nvptx64 cubin (`--python-cubin`, `make agentd-npy` + clang-23 nvptx64 lane),
+  not the rvvm snapshot. Optional follow-on: `profile`+`jit` build steps produce
+  `pyvm.cubin` (AOT JIT kernel) for speed; vendor numbers claim 17-28x over rvvm (A100).
+
+## Phase 3 answer: card topology
+
+One GCPU engine = one card (model + all agent slots + VRAM VFS in a single CUDA graph).
+Three cards = three independent engines, not one graph across cards. Current layout:
+model+4 agent slots on A2 #1 (8.7 GiB), sandbox serve on A2 #2, A2 #0 idle-ish,
+A2000 unused.
