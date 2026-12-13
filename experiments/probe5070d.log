@@ -1,0 +1,26 @@
+device SMs=70 nblocks=70 nthreads=256 window=15s
+persistent256 REG=140
+graph ok
+params ok
+pre n1
+n1 ok
+n2 ok
+n3 ok
+t= 0s iters=0 
+t= 1s iters=0 (FLAT)
+t= 2s iters=0 (FLAT)
+t= 3s iters=0 (FLAT)
+release: g_stop=1 set; watching for recovery...
+post t= 0s iters=0
+post t= 1s iters=0
+post t= 2s iters=0
+post t= 3s iters=0
+post t= 4s iters=0
+post t= 5s iters=0
+post t= 6s iters=0
+post t= 7s iters=0
+post t= 8s iters=0
+post t= 9s iters=0
+post-release PROBE KERNEL completed at t=0s -> GPU free
+persistent block smids: 0 1 12 13 24 25 36 37 48 49 2 3 14 15 26 27 38 39 50 51 60 61 4 5 16 17 28 29 40 41 52 53 62 63 6 7 18 19 30 31 42 43 54 55 64 65 8 9 20 21 32 33 44 45 56 57 66 67 10 11 22 23 34 35
+VERDICT: STALL_PERMANENT (suspect executor state / async failure)

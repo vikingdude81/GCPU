@@ -1,0 +1,17 @@
+device SMs=170 nblocks=170 nthreads=256 window=15s
+persistent256 REG=140
+graph ok
+params ok
+pre n1
+n1 ok
+n2 ok
+n3 ok
+t= 0s iters=0 
+t= 1s iters=0 (FLAT)
+t= 2s iters=0 (FLAT)
+t= 3s iters=0 (FLAT)
+release: g_stop=1 set; watching for recovery...
+post t= 0s iters=16
+post-release PROBE KERNEL completed at t=0s -> GPU free
+persistent block smids: 0 1 22 23 44 45 66 67 88 89 110 111 132 133 2 3 24 25 46 47 68 69 90 91 112 113 134 135 4 5 26 27 48 49 70 71 92 93 114 115 136 137 6 7 28 29 50 51 72 73 94 95 116 117 138 139 154 155 8 9 30 31 52 53
+VERDICT: STALL_THEN_RECOVERED (reversible scheduling dependency)
