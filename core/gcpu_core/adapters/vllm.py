@@ -106,6 +106,7 @@ class VLLMAdapter:
                 self._setup_tp(cfg, dev)
             if self.draft_path:
                 self._load_draft(cfg)                              # before the KV spec: its layer needs KV too
+            cfg.cache_config.kv_cache_layout = "HND"  # LOCAL PATCH: vllm 0.32 pypi wheel leaves layout unresolved
             spec = get_kv_cache_spec(cfg)
             per_block = sum(s.page_size_bytes for s in spec.values())
             self.kv_config = get_kv_cache_configs(cfg, [spec], [per_block * self.nblocks])[0]

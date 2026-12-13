@@ -116,6 +116,9 @@ class VLLM32Adapter:
             dist.all_reduce(t, op=dist.ReduceOp.MIN, group=get_world_group().cpu_group)
             avail = int(t.item())
             self.cpu_group = get_world_group().cpu_group
+        if os.environ.get("GCPU_KV_TOKENS"):  # LOCAL PATCH: cap the KV pool (tokens) to leave device headroom
+            per_tok = sum(s.page_size_bytes for s in spec.values()) / cfg.cache_config.block_size
+            avail = min(avail, int(int(os.environ["GCPU_KV_TOKENS"]) * per_tok))
         kvc = get_kv_cache_configs(cfg, [spec], [avail])[0]
         kvc.kv_cache_layout = cfg.cache_config.kv_cache_layout
         w.initialize_from_config(kvc)

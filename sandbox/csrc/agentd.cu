@@ -674,6 +674,9 @@ __device__ __noinline__ void agd_spawn_setup(Agd *D, AgdSlot *S, int ja, const u
     text((const uint8_t *)"assistant\n", 10);
     special(Q4_THINK);
     if (!S->think) special(Q4_THINK_END);
+#ifdef GCPU_QWEN3
+    if (!S->think) { const uint8_t q3nl[2] = {'\n', '\n'}; text(q3nl, 2); }   // Qwen3 no-think suffix
+#endif
     (*nseg) = ns;
     __threadfence();
     VU32(Cs->state) = AS_GEN;                      // before its SUBMIT: its tokens can come back at once
@@ -700,7 +703,11 @@ __device__ __noinline__ void agd_resume_setup(Agd *D, AgdSlot *S, const uint8_t 
         // "tool\n" + result + "\n", sanitized to valid UTF-8 into the segment buffer
         uint8_t *raw = sb + so + 3 * (b - a + 8) + 64;
         uint32_t rn = 0;
+#ifdef GCPU_QWEN3
+        raw[rn++] = 'u'; raw[rn++] = 's'; raw[rn++] = 'e'; raw[rn++] = 'r'; raw[rn++] = '\n';  // Qwen3: no 'tool' role
+#else
         raw[rn++] = 't'; raw[rn++] = 'o'; raw[rn++] = 'o'; raw[rn++] = 'l'; raw[rn++] = '\n';
+#endif
         for (uint32_t z = a; z < b; z++) raw[rn++] = g->res[z];
         raw[rn++] = '\n';
         int m = sbx_utf8_sanitize(raw, (int)rn, sb + so);
@@ -712,6 +719,9 @@ __device__ __noinline__ void agd_resume_setup(Agd *D, AgdSlot *S, const uint8_t 
     text((const uint8_t *)"assistant\n", 10);
     special(Q4_THINK);
     if (!S->think) special(Q4_THINK_END);
+#ifdef GCPU_QWEN3
+    if (!S->think) { const uint8_t q3nl[2] = {'\n', '\n'}; text(q3nl, 2); }   // Qwen3 no-think suffix
+#endif
     (*nseg) = ns;
 }
 

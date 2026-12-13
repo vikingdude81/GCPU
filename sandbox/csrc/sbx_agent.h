@@ -12,8 +12,14 @@
 #include "sbx_ps.h"
 #include "sbx_tok.h"
 
+// LOCAL PATCH (GCPU_QWEN3): Qwen3-family control-token ids (vocab 151k) instead of Qwen4's.
+#ifdef GCPU_QWEN3
+enum { Q4_ENDOFTEXT = 151643, Q4_IM_START = 151644, Q4_IM_END = 151645,
+       Q4_TC_START = 151657, Q4_TC_END = 151658, Q4_THINK = 151667, Q4_THINK_END = 151668 };
+#else
 enum { Q4_ENDOFTEXT = 248044, Q4_IM_START = 248045, Q4_IM_END = 248046, Q4_TC_START = 248058, Q4_TC_END = 248059,
        Q4_THINK = 248068, Q4_THINK_END = 248069 };
+#endif
 
 enum { TOOL_BASH, TOOL_READ, TOOL_WRITE, TOOL_EDIT, TOOL_GLOB, TOOL_GREP, TOOL_LIST, TOOL_TODO, TOOL_WEBFETCH,
        TOOL_SKILL, TOOL_TASK, TOOL_PWSH, TOOL_UNKNOWN };
@@ -98,6 +104,138 @@ SBX_HD static inline void sbx_parse_one(const uint8_t *t, int a, int b, SbxCall 
     c->malformed = false;
 }
 
+// LOCAL PATCH (GCPU_QWEN3): Qwen3 emits <tool_call>{"name": "N", "arguments": {"k": "v"}}</tool_call>
+// as JSON (not Qwen4's <function>/<parameter> XML). Strings are unescaped IN PLACE (decoded length <=
+// encoded length, and no other consumer re-reads these span bytes after parsing).
+SBX_HD static inline bool sbx_seq_eq(const uint8_t *t, int a, int n, const char *w) {
+    for (int k = 0; k < n; k++) if (t[a + k] != (uint8_t)w[k]) return false;
+    return true;
+}
+SBX_HD static inline bool sbx_json_str(uint8_t *t, int b, int *i, int *s0, int *s1) {
+    if (*i >= b || t[*i] != '"') return false;
+    int w = *i + 1, r = *i + 1;
+    *s0 = w;
+    while (r < b) {
+        uint8_t ch = t[r];
+        if (ch == '"') { *s1 = w; *i = r + 1; return true; }
+        if (ch == '\\') {
+            r++;
+            if (r >= b) return false;
+            uint8_t e = t[r];
+            if (e == 'n') t[w++] = '\n';
+            else if (e == 't') t[w++] = '\t';
+            else if (e == 'r') t[w++] = '\r';
+            else if (e == 'b') t[w++] = '\b';
+            else if (e == 'f') t[w++] = '\f';
+            else if (e == '"' || e == '/' || e == '\\') t[w++] = e;
+            else if (e == 'u') {
+                int cp = 0;
+                for (int k = 1; k <= 4; k++) {
+                    if (r + k >= b) return false;
+                    uint8_t d = t[r + k];
+                    int v = (d >= '0' && d <= '9') ? d - '0' : (d >= 'a' && d <= 'f') ? d - 'a' + 10
+                        : (d >= 'A' && d <= 'F') ? d - 'A' + 10 : -1;
+                    if (v < 0) return false;
+                    cp = cp * 16 + v;
+                }
+                if (cp < 0x80) t[w++] = (uint8_t)cp;
+                else if (cp < 0x800) { t[w++] = (uint8_t)(0xC0 | (cp >> 6)); t[w++] = (uint8_t)(0x80 | (cp & 63)); }
+                else { t[w++] = (uint8_t)(0xE0 | (cp >> 12)); t[w++] = (uint8_t)(0x80 | ((cp >> 6) & 63));
+                       t[w++] = (uint8_t)(0x80 | (cp & 63)); }
+                r += 4;
+            }
+            else return false;
+            r++;
+            continue;
+        }
+        t[w++] = ch;
+        r++;
+    }
+    return false;
+}
+SBX_HD static inline void sbx_json_ws(uint8_t *t, int b, int *i) {
+    while (*i < b && (t[*i] == ' ' || t[*i] == '\n' || t[*i] == '\t' || t[*i] == '\r')) (*i)++;
+}
+SBX_HD static inline void sbx_json_value(uint8_t *t, int b, int *i, int *v0, int *v1) {
+    sbx_json_ws(t, b, i);
+    if (*i >= b) { *v0 = *v1 = *i; return; }
+    if (t[*i] == '"') { sbx_json_str(t, b, i, v0, v1); return; }
+    if (t[*i] == '{' || t[*i] == '[') {
+        int depth = 0;
+        bool instr = false;
+        int s0 = *i;
+        for (; *i < b; (*i)++) {
+            uint8_t ch = t[*i];
+            if (instr) { if (ch == '\\') (*i)++; else if (ch == '"') instr = false; continue; }
+            if (ch == '"') instr = true;
+            else if (ch == '{' || ch == '[') depth++;
+            else if (ch == '}' || ch == ']') { depth--; if (!depth) { (*i)++; break; } }
+        }
+        *v0 = s0; *v1 = *i;
+        return;
+    }
+    int s0 = *i;
+    while (*i < b && t[*i] != ',' && t[*i] != '}' && t[*i] != ']' && t[*i] != '\n') (*i)++;
+    *v0 = s0; *v1 = *i;
+}
+SBX_HD static inline void sbx_parse_one_json(uint8_t *t, int a, int b, SbxCall *c) {
+    c->np = 0; c->malformed = true; c->cut = false; c->tool = TOOL_UNKNOWN; c->fn = t + a; c->nfn = 0;
+    int i = a;
+    sbx_json_ws(t, b, &i);
+    if (i >= b || t[i] != '{') return;
+    i++;
+    int name0 = -1, name1 = -1, arg0 = -1, arg1 = -1;
+    for (int guard = 0; guard < 8; guard++) {
+        sbx_json_ws(t, b, &i);
+        int k0, k1;
+        if (!sbx_json_str(t, b, &i, &k0, &k1)) break;
+        sbx_json_ws(t, b, &i);
+        if (i >= b || t[i] != ':') return;
+        i++;
+        int v0, v1;
+        sbx_json_value(t, b, &i, &v0, &v1);
+        int kn = k1 - k0;
+        if (kn == 4 && sbx_seq_eq(t, k0, 4, "name")) { name0 = v0; name1 = v1; }
+        else if (kn == 9 && sbx_seq_eq(t, k0, 9, "arguments")) { arg0 = v0; arg1 = v1; }
+        sbx_json_ws(t, b, &i);
+        if (i < b && t[i] == ',') { i++; continue; }
+        break;
+    }
+    if (name0 < 0 || name1 <= name0) return;
+    c->fn = t + name0; c->nfn = (uint32_t)(name1 - name0);
+    c->tool = sbx_tool_id(c->fn, c->nfn);
+    if (arg0 >= 0) {
+        int j = arg0;
+        if (j < arg1 && t[j] == '{') {
+            j++;
+            while (j < arg1 && c->np < SBX_MAXP) {
+                sbx_json_ws(t, arg1, &j);
+                if (j >= arg1 || t[j] == '}') break;
+                int pk0, pk1, pv0, pv1;
+                if (!sbx_json_str(t, arg1, &j, &pk0, &pk1)) break;
+                sbx_json_ws(t, arg1, &j);
+                if (j >= arg1 || t[j] != ':') break;
+                j++;
+                sbx_json_value(t, arg1, &j, &pv0, &pv1);
+                SbxParam &P = c->p[c->np++];
+                P.name = t + pk0; P.nn = (uint32_t)(pk1 - pk0); P.val = t + pv0; P.nv = (uint32_t)(pv1 - pv0);
+                sbx_json_ws(t, arg1, &j);
+                if (j < arg1 && t[j] == ',') { j++; continue; }
+                break;
+            }
+        }
+    }
+    c->malformed = false;
+}
+SBX_HD static inline void sbx_parse_any(uint8_t *t, int a, int b, SbxCall *c) {
+#ifdef GCPU_QWEN3
+    int h = a;
+    while (h < b && (t[h] == ' ' || t[h] == '\n')) h++;
+    if (h < b && t[h] == '{') { sbx_parse_one_json(t, h, b, c); return; }
+#endif
+    sbx_parse_one(t, a, b, c);
+}
+
 // Decode a turn and find its tool calls. text must hold the decoded bytes (cap >= 32 * n); returns #calls.
 SBX_HD static SBX_NOINLINE int sbx_turn_calls(const SbxTok &T, const int32_t *ids, int n, uint8_t *text, int cap,
                                         SbxCall *calls, int maxc, int *text_len) {
@@ -106,14 +244,14 @@ SBX_HD static SBX_NOINLINE int sbx_turn_calls(const SbxTok &T, const int32_t *id
         int32_t id = ids[k];
         if (id == Q4_TC_START) { open_at = o; continue; }
         if (id == Q4_TC_END) {
-            if (open_at >= 0 && nc < maxc) sbx_parse_one(text, open_at, o, &calls[nc++]);
+            if (open_at >= 0 && nc < maxc) sbx_parse_any(text, open_at, o, &calls[nc++]);
             open_at = -1; continue;
         }
         if (id == Q4_IM_END || id == Q4_ENDOFTEXT) continue;
         o += sbx_decode(T, &id, 1, text + o, cap - o);
     }
     if (open_at >= 0 && nc < maxc) {            // an unterminated call (max_new hit): reported as malformed
-        sbx_parse_one(text, open_at, o, &calls[nc]);
+        sbx_parse_any(text, open_at, o, &calls[nc]);
         calls[nc].cut = true;
         calls[nc++].malformed = true;
     }
