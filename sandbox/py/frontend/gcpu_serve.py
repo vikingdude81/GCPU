@@ -497,7 +497,7 @@ def main(argv=None):
                     help="engine adapter: auto (vllm32 for qwen4, vllm for standard HF models like Qwen3/Llama)")
     ap.add_argument("--api-keys", default=os.environ.get("GCPU_API_KEYS"),
                     help="enable Bearer API key auth & per-tenant isolation ('tenant:key,...' or JSON file)")
-    ap.add_argument("--spec-mtp", type=int, default=3)
+    ap.add_argument("--spec-mtp", type=int, default=0)
     ap.add_argument("--boot-extra", default="", help="more gcpu_core.boot arguments")
     ap.add_argument("--shm", default=None, help="engine region name (default gcpu_fe_<port>); agentd: <shm>-agentd")
     ap.add_argument("--attach", default=None, metavar="SHM", help="use an engine already booted with --shm SHM")
