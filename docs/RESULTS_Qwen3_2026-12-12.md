@@ -126,10 +126,12 @@ Pre-patch run (task `48058804994049`): 1 turn / 0 calls, wall 64.2 s — model e
 
 ---
 
-## 9. Still untested / next
+## 9. Still untested / next (HISTORICAL — written before the Phase 2/3 addenda below)
 
-- MCP sandbox lane (`make sandbox-gpu` + `sandbox/py/gcpu_mcp_server.py --local-gpu 0 --encrypted`).
-- HTTP sandbox API `sandbox/py/frontend/gcpu_sandbox_serve.py --gpu 0 --port 8820`.
+> Status note (2026-12-13): the first two items below were **since validated** — see "Phase 2 addendum" (HTTP sandbox API, enclaves) and "Phase 3-A" (MCP lane in a live agent loop). Kept verbatim as the historical record. The live current-state page is `docs/STATUS_X99.md`.
+
+- MCP sandbox lane (`make sandbox-gpu` + `sandbox/py/gcpu_mcp_server.py --local-gpu 0 --encrypted`). **VALIDATED — Phase 3-A.**
+- HTTP sandbox API `sandbox/py/frontend/gcpu_sandbox_serve.py --gpu 0 --port 8820`. **VALIDATED — Phase 2 addendum.**
 - MPS isolation is user-mode but Ampere fault containment needs MIG.
 - RDMA/libibverbs lanes untested (no libibverbs-dev, no ConnectX NIC).
 - Speculative decode stays off (`spec_draft` null, `spec_mtp` 0).
@@ -182,7 +184,7 @@ Standalone sandbox serve runs on **GPU 2** (`--gpu 2 --port 8820 --api-keys ~/gc
 | **Encrypted enclave** | X25519 + ChaCha20-Poly1305 sealed exec/put/fork all PASS; `aead_rejects: 0`; branch CoW works inside enclave |
 
 Findings (upstream issues):
-- **No `DELETE /v1/sandbox/sessions` route** — HTTP API has no way to release a session; leaked sessions exhaust the tenant quota (hit at 32). The MCP lane *does* expose `sandbox_destroy`. Restart is the only HTTP-side reclaim.
+- ~~No `DELETE /v1/sandbox/sessions` route~~ **CORRECTED 2026-12-13:** the route **does exist** — `@app.delete("/v1/sandbox/sessions/{sid}")` at `sandbox/py/frontend/sandbox_api.py:626` (the earlier claim came from grepping `gcpu_sandbox_serve.py`, which only mounts routes; the API lives in `sandbox_api.py`). Live-verified on `:8820`: create → exec (161.8 µs GPU) → `DELETE` returns `{"deleted":true}` → exec-after-delete 404 → metrics show the slot released. Session leak is **not** an issue; quotas still apply while sessions are held.
 - `gcpu_serve.py` watchdog crashes on boot failure: `TypeError: %d format: a real number is required, not NoneType` reading `/proc/<pid>/stat` with pid None — crash handling not robust.
 
 ## MCP lane (`gcpu_mcp_server.py --local-gpu 2`)

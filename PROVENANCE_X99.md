@@ -19,6 +19,9 @@ It is **not** a contribution branch: nothing here is intended for upstream.
 | `f59bf9a` | results report Phase 1+2 (docs) |
 | `4761668` | Qwen3-4B compatibility: JSON tool-call parser + token enum in `sbx_agent.h`/`agentd.cu` (`-DGCPU_QWEN3`), rebuilt `libsbx_agentd.so` |
 
+## Start here
+**`docs/STATUS_X99.md`** — single current-status page (what runs now, validated matrix, open issues, hardware scope). `docs/RESULTS_Qwen3_2026-12-12.md` is the full historical log.
+
 ## Validated on this box (see docs/RESULTS_Qwen3_2026-12-12.md for full detail)
 1. Engine boots with Qwen3-4B-FP8 on one card; chat + agent tasks correct.
 2. Agent tool calls placed **on-GPU** (ground-truth byte-count tasks; random unguessable arithmetic `placements {GPU:1}`).
