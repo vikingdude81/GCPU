@@ -288,7 +288,10 @@ class Jail:
         os.mkdir(self.mnt)
 
     def argv(self, cmd, seccomp_fd, shell="/bin/sh"):
-        a = ["bwrap", "--unshare-all", "--die-with-parent", "--new-session",
+        # Popen(env={}) below means PATH is the exec default (/bin:/usr/bin): a
+        # host-local bwrap (~/.local, e.g. WSL without sudo) is invisible.
+        # GCPU_BWRAP pins the absolute path; default behavior unchanged.
+        a = [os.environ.get("GCPU_BWRAP", "bwrap"), "--unshare-all", "--die-with-parent", "--new-session",
              "--uid", "1000", "--gid", "1000", "--hostname", "agent",
              "--ro-bind", "/usr", "/usr",
              "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib64", "/lib64",
