@@ -52,14 +52,16 @@ def cpu_s(pid, children=False):
         f = open("/proc/%d/stat" % pid).read().rsplit(")", 1)[1].split()
         k = 13 if children else 11
         return (int(f[k]) + int(f[k + 1])) / os.sysconf("SC_CLK_TCK")
-    except (OSError, ValueError, IndexError):
+    except (OSError, ValueError, IndexError, TypeError):
         return None
 
 
 def proc_state(pid):
+    if pid is None:
+        return None
     try:
         return open("/proc/%d/stat" % pid).read().rsplit(")", 1)[1].split()[0]
-    except OSError:
+    except (OSError, TypeError):
         return None
 
 

@@ -15,6 +15,16 @@ run_cell() {
   local name=$1 gpu=$2 port=$3 mem=$4 maxlen=$5
   rm -f /dev/shm/gcpu_fe_${port}*
   echo "=== CELL $name gpu=$gpu port=$port $(date +%T) ==="
+  # quiesce: a SIGKILLed vLLM takes seconds to release VRAM; booting into that races
+  # teardown (instr2 A2d failed: 0.68/14.61 GiB free). Wait for real free memory.
+  local used q
+  for q in $(seq 1 40); do
+    used=$(nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits -i "$gpu" 2>/dev/null || echo 0)
+    [ "${used:-0}" -lt 500 ] && break
+    pgrep -f "gcpu_serve.py.*--port $port" | xargs -r kill -9
+    sleep 3
+  done
+  echo "quiesce gpu=$gpu used=${used}MiB after $((q*3))s"
   CUDA_DEVICE_ORDER=PCI_BUS_ID "$PY" sandbox/py/frontend/gcpu_serve.py \
     --model ~/qwen4-fp8-view --gpu "$gpu" --port "$port" --agents 4 --gpu-mem "$mem" --max-model-len "$maxlen" --boot-extra "--agentd-tok $HOME/research/gcpu/sandbox/data/qwen3-4b.sbxt" \
     > "logs/stage1d/${name}_serve.log" 2>&1 &
