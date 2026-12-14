@@ -320,12 +320,14 @@ def jail_worker(name, log=None, limits=None, poll_s=0.0005, threads=8, canary=Tr
                        exit=1, killed=False, changed={}, deleted=[])
         else:
             res = (jnet if net else jl_off).run("exec 2>&1; cd /workspace; " + cmd, files=files, shell="/bin/bash")
-        publish(task, agent, call, res)                   # last step that may fail: exactly one answer per call
-        outb_ = res["out"].encode("utf-8", "replace")     # execution provenance per invocation (A2-D5 item 1)
+        pub_out = publish(task, agent, call, res)          # last step that may fail: exactly one answer per call
+        outb_ = res["out"].encode("utf-8", "replace")      # execution provenance per invocation (A2-D5 item 1)
         wlog(dict(t=time.time(), task=task, call=call, agent=agent, tool=tname, net=net, approved=approved,
                   mode=mode, place=place, cmd=cmd[:300], exit=res["exit"], killed=res["killed"],
-                  out_len=len(outb_), out_sha256=hashlib.sha256(outb_).hexdigest(),
-                  wall=round(time.time() - t0, 3), delivered=True, result_delivered=True,
+                  out_len=len(outb_), out_sha256=hashlib.sha256(outb_).hexdigest(),   # hash of ORIGINAL command output
+                  pub_len=len(pub_out), pub_sha256=hashlib.sha256(pub_out).hexdigest(),  # hash of what the ring slot got
+                  truncated=len(pub_out) < len(outb_),     # publish() clipped output to the response slot
+                  wall=round(time.time() - t0, 3), result_published=True,
                   changed=len(res["changed"]), deleted=len(res["deleted"]), files_in=len(files)))
 
     def publish(task, agent, call, res):
@@ -356,6 +358,7 @@ def jail_worker(name, log=None, limits=None, poll_s=0.0005, threads=8, canary=Tr
                              len(outb), len(chb), len(dlb))
             struct.pack_into("<Q", r.mm, ro, rtail + 1)
             r.s64("jr_tail", rtail + 1)
+        return outb                                         # what actually landed in the ring slot (may be truncated)
 
     def serve_safe(*a):
         try:
@@ -368,9 +371,9 @@ def jail_worker(name, log=None, limits=None, poll_s=0.0005, threads=8, canary=Tr
                 publish(a[0], a[1], a[2], res)
                 wlog(dict(t=time.time(), task=a[0], call=a[2], agent=a[1], mode=mode, exit=1, killed=False,
                           out_len=len(res["out"]), out_sha256=hashlib.sha256(res["out"].encode()).hexdigest(),
-                          delivered=True, infra_error=repr(ex)[:200]))
+                          result_published=True, infra_error=repr(ex)[:200]))
             except Exception as ex2:  # noqa: BLE001
-                wlog(dict(t=time.time(), task=a[0], call=a[2], agent=a[1], mode=mode, delivered=False,
+                wlog(dict(t=time.time(), task=a[0], call=a[2], agent=a[1], mode=mode, result_published=False,
                           infra_error=repr(ex2)[:200]))
                 print("jail_worker: could not answer:", repr(ex2), file=sys.stderr, flush=True)
 
@@ -382,8 +385,8 @@ def jail_worker(name, log=None, limits=None, poll_s=0.0005, threads=8, canary=Tr
             cok = cr["exit"] == 0 and cout == "829348951"
         except Exception as ex:  # noqa: BLE001
             cr, cout, cok = dict(exit=None), repr(ex), False
-        rec = dict(event="canary", t=time.time(), canary=True, ok=cok, exit=cr["exit"], out=cout[:80],
-                   mode=mode, wall=round(time.time() - t0, 3), pid=os.getpid())
+        rec = dict(event="canary", kind="jail_exec", t=time.time(), canary=True, ok=cok, exit=cr["exit"], out=cout[:80],
+                   mode=mode, wall=round(time.time() - t0, 3), pid=os.getpid(), gen=os.getpid())  # pid doubles as worker generation id
         print(json.dumps(rec), flush=True)
         wlog(rec)
         if not cok:

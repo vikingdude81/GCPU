@@ -58,7 +58,7 @@ run_cell() {
   # jail health: exit=1 rate on python3 commands in the jail log (jail_ok includes the startup canary record)
   echo "jail_exit1=$(grep -c '\"exit\": 1' /tmp/gcpu_serve-gcpu_fe_${port}/jail.jsonl 2>/dev/null) jail_ok=$(grep -c '\"exit\": 0' /tmp/gcpu_serve-gcpu_fe_${port}/jail.jsonl 2>/dev/null)"
   PROV=/tmp/gcpu_serve-gcpu_fe_${port}/jail.jsonl
-  echo "canary_pass=$(grep '\"event\": \"canary\"' "$PROV" 2>/dev/null | grep -c '\"ok\": true') canary_total=$(grep -c '\"event\": \"canary\"' "$PROV" 2>/dev/null) delivered=$(grep -c '\"delivered\": true' "$PROV" 2>/dev/null) undelivered=$(grep -c '\"delivered\": false' "$PROV" 2>/dev/null) modes=$(grep -o '\"mode\": \"[a-z_]*\"' "$PROV" 2>/dev/null | sort -u | paste -sd, -)"
+  echo "canary_pass=$(grep '\"event\": \"canary\"' "$PROV" 2>/dev/null | grep -c '\"ok\": true') canary_total=$(grep -c '\"event\": \"canary\"' "$PROV" 2>/dev/null) published=$(grep -c '\"result_published\": true' "$PROV" 2>/dev/null) unpublished=$(grep -c '\"result_published\": false' "$PROV" 2>/dev/null) truncated=$(grep -c '\"truncated\": true' "$PROV" 2>/dev/null) modes=$(grep -o '\"mode\": \"[a-z_]*\"' "$PROV" 2>/dev/null | sort -u | paste -sd, -)"
   fi
   # ALWAYS tear down: early returns used to strand a hung serve holding VRAM (instr2 46826).
   pgrep -f "gcpu_serve.py.*--port $port" | xargs -r kill -9

@@ -335,12 +335,16 @@ def create_app(rt, chat, agents, model_name, auth=None):
     async def health():
         c = rt.jail_canary()                                # component health (A2-D5 item 2): a green engine
         jail_alive = rt.jail is not None and rt.jail.poll() is None   # must never imply a working tool path
+        # a2d6 review: the canary (kind=jail_exec) is only valid for the generation that emitted it — after a
+        # jail-worker restart the stale record must NOT gate readiness green (pid match = current generation).
+        gen_ok = bool(c and jail_alive and c.get("pid") == rt.jail.pid)
         return {"ok": True, "auth_enabled": auth.enabled,
                 "engine_ready": rt.t_ready is not None, "agentd_ready": rt.t_ready is not None,
                 "jail_ready": c is not None, "jail_mode": c["mode"] if c else None,
-                "jail_canary_ok": bool(c and c.get("ok")), "jail_alive": jail_alive,
+                "jail_canary_ok": bool(c and c.get("ok")), "jail_canary_gen_match": gen_ok,
+                "jail_canary_pid": c.get("pid") if c else None, "jail_alive": jail_alive,
                 "jail_restarts": rt.jail_restarts,
-                "tool_execution_ready": bool(jail_alive and c and c.get("ok"))}
+                "tool_execution_ready": bool(gen_ok and c and c.get("ok"))}
 
     @app.post("/v1/chat/completions")
     async def chat_completions(request: Request):

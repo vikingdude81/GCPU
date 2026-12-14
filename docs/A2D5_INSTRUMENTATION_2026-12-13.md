@@ -20,19 +20,31 @@ Gate: exit==0 AND stdout==829348951. Emits a JSON event to `jail.out`
 worker not blocked — failure must not be silent).
 
 ### 1.2 Provenance record per tool call (`jail.jsonl`)
-Fields: `task, call, agent, tool, net, approved, mode, place, cmd[:300], exit,
-killed, out_len, out_sha256, wall, delivered, result_delivered`.
+Fields (post-a2d6): `task, call, agent, tool, net, approved, mode, place, cmd[:300], exit,
+killed, out_len, out_sha256, pub_len, pub_sha256, truncated, wall, result_published`.
 - `mode`: `"userns"` | `"jail_fallback"` — which jail path executed the call
   (fallback cohort vs production path are now distinguishable post-hoc).
-- `out_sha256`: enables the randomized-fixture check (a2d5 item 3) — hash
-  comparison, not just exit codes.
-- `delivered:false` + `cmd:"infra_error"` on safe-serve failures.
+- `out_sha256`: hash of the ORIGINAL command output — enables the randomized-fixture
+  check (a2d5 item 3) — hash comparison, not just exit codes.
+- `pub_sha256` / `pub_len` / `truncated` (a2d6): publish() clips output to the ring
+  response slot, so the published payload can differ from the executed one. The soak
+  reconciliation oracle must compare the harness-observed text against the PUBLISHED
+  hash, and flag `truncated:true` as FAIL_RESULT_PUBLICATION if the model-visible
+  answer was silently clipped.
+- `result_published: true/false` (renamed from `delivered`/`result_delivered` — the
+  write confirms the ring-slot publication, NOT model consumption; instr3 records
+  below predate the rename). `result_published:false` + `infra_error` on safe-serve failures.
 
 ### 1.3 Component health (a2d5 item 2 anti-pattern kill)
-`/health` now returns `engine_ready, agentd_ready, jail_ready, jail_mode,
-jail_canary_ok, jail_alive, jail_restarts, tool_execution_ready`. A green engine
-can no longer imply a working tool path: the harness gates on
-`tool_execution_ready == true` (`TOOL_NOT_READY` abort).
+`/health` returns `engine_ready, agentd_ready, jail_ready, jail_mode,
+jail_canary_ok, jail_canary_gen_match, jail_canary_pid, jail_alive, jail_restarts,
+tool_execution_ready`. A green engine can no longer imply a working tool path: the
+harness gates on `tool_execution_ready == true` (`TOOL_NOT_READY` abort).
+- a2d6 generation binding: the canary is a *jail-execution* canary (`kind: "jail_exec"` —
+  it calls `jl_off.run()` directly, not the full ring round-trip). `tool_execution_ready`
+  now additionally requires `jail_canary_gen_match`: the canary record's `pid` equals the
+  CURRENT jail worker pid, so a stale canary from a previous generation after a
+  jail-worker restart cannot gate readiness green (readiness-regression gate).
 
 ## 2. Harness evolution (run_stage1d.sh)
 
