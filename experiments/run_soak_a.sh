@@ -11,6 +11,7 @@ D=logs/soak_a
 mkdir -p $D
 fail=0
 rm -f /dev/shm/gcpu_fe_${port}* /dev/shm/gcpu_fe_${PORT}*
+rm -rf /tmp/gcpu_serve-gcpu_fe_${PORT}   # fresh provenance per run: never mix runs in one jail.jsonl
 echo "=== SOAK_A start $(date +%T) ==="
 # quiesce for real free VRAM
 for q in $(seq 1 40); do
@@ -43,7 +44,7 @@ fi
 if [ -f "$D/soak_results.jsonl" ]; then
   "$PY" experiments/soak_oracle.py --results "$D/soak_results.jsonl" \
     --prov /tmp/gcpu_serve-gcpu_fe_${PORT}/jail.jsonl --health "$D/soak_health.jsonl" \
-    --expect-mode userns | tee "$D/verdict.json"
+    --expect-mode userns --expect-tasks 100 | tee "$D/verdict.json"
   VERDICT_RC=${PIPESTATUS[0]}
   echo "VERDICT_RC=$VERDICT_RC"
   [ $VERDICT_RC -eq 0 ] || fail=1

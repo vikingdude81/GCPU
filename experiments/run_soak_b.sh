@@ -15,6 +15,7 @@ overall=0
 boot_gate() { # name port -> sets fail var via return
   local name=$1 port=$2 fail=0 used q
   rm -f /dev/shm/gcpu_fe_${port}*
+  rm -rf /tmp/gcpu_serve-gcpu_fe_${port}   # fresh provenance per block: never mix runs in one jail.jsonl
   for q in $(seq 1 40); do
     used=$(nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits -i 0 2>/dev/null || echo 0)
     [ "${used:-0}" -lt 500 ] && break
@@ -54,7 +55,7 @@ run_block() { # name port mode_env expect_mode
   if [ -f "$D/$name/soak_results.jsonl" ]; then
     "$PY" experiments/soak_oracle.py --results "$D/$name/soak_results.jsonl" \
       --prov /tmp/gcpu_serve-gcpu_fe_${port}/jail.jsonl --health "$D/$name/soak_health.jsonl" \
-      --expect-mode "$want" | tee "$D/${name}_verdict.json"
+      --expect-mode "$want" --expect-tasks 25 | tee "$D/${name}_verdict.json"
     [ "${PIPESTATUS[0]}" -eq 0 ] || { echo "VERDICT_FAIL $name"; fail=1; }
   else
     echo "NO_RESULTS $name"; fail=1
