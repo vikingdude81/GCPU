@@ -42,11 +42,16 @@ can no longer imply a working tool path: the harness gates on
 | run_instr2 | A2d BOOT_TIMEOUT; run voided | (a) **VRAM teardown race**: harness `kill -9`s the previous serve, vLLM needs seconds to release; next boot saw 0.68/14.61 GiB free. Fixed: quiesce loop (`nvidia-smi memory.used < 500 MiB`, ≤120 s) before every boot. (b) early `return 1` on BOOT_TIMEOUT/TOOL_NOT_READY **skipped the teardown block** → stranded serve held ~12 GiB on GPU0 indefinitely. Fixed: fail-flag, teardown ALWAYS runs, cell returns `$fail`. (c) `gcpu_serve.shutdown()` crashed on `proc_state(None)` when boot never returned a pid — TypeError guards added. |
 | run_instr3 | see §3 | first clean run on the fully-patched stack |
 
-## 3. run_instr3 (production userns path, instrumented)
+## 3. run_instr3 (production userns path, instrumented) — PASS 2026-12-13 16:24
 
-_(fill on completion; expected per cell: health `jail_canary_ok:true
-jail_mode:"userns" tool_execution_ready:true`, 3× `ASSERT 4/4`, canary_pass=1,
-delivered=15, modes="userns", jail_exit1=0)_
+| cell | health | reps | jail_exit1 | jail_ok | canary | delivered | modes |
+|---|---|---|---|---|---|---|---|
+| A2d (GPU0, 0.85/32K) | all-green, `jail_mode:"userns"`, `tool_execution_ready:true` | 3× `ASSERT 4/4`, rep_rc=0 | 0 | 16 | 1/1 | 15/15, undelivered=0 | userns only |
+| A2000d (GPU1 A2000, 0.80/16K) | same | 3× `ASSERT 4/4`, rep_rc=0 | 0 | 16 | 1/1 | 15/15, undelivered=0 | userns only |
+
+`STAGE1D_DONE 16:24:15`. quiesce loops passed in 3 s both cells (post-teardown-fix).
+This is the acceptance protocol for Soak A: same gates, 25 batches × 4 tasks, plus
+the randomized-fixture check via `out_sha256`.
 
 ## 4. Cohort bookkeeping after this change
 
