@@ -34,7 +34,7 @@ run_cell() {
   # component health gate (A2-D5): a green engine must never imply a working tool path
   HEALTH=$(curl -s -m 5 "http://127.0.0.1:${port}/health")
   echo "health: $HEALTH"
-  echo "$HEALTH" | grep -q '"tool_execution_ready": true' || { echo "TOOL_NOT_READY $name"; return 1; }
+  echo "$HEALTH" | grep -qE '"tool_execution_ready":[[:space:]]*true' || { echo "TOOL_NOT_READY $name"; return 1; }
   for rep in 1 2 3; do
     echo "--- rep $rep $(date +%T) ---"
     timeout 240 "$PY" experiments/swarm4.py "$port" 2>&1 | tee "logs/stage1d/${name}_swarm_rep${rep}.log" | grep -E "ASSERT|final" | head -6
