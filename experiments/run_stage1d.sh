@@ -28,23 +28,28 @@ run_cell() {
   CUDA_DEVICE_ORDER=PCI_BUS_ID "$PY" sandbox/py/frontend/gcpu_serve.py \
     --model ~/qwen4-fp8-view --gpu "$gpu" --port "$port" --agents 4 --gpu-mem "$mem" --max-model-len "$maxlen" --boot-extra "--agentd-tok $HOME/research/gcpu/sandbox/data/qwen3-4b.sbxt" \
     > "logs/stage1d/${name}_serve.log" 2>&1 &
-  local ok=0
+  local ok=0 fail=0
   for i in $(seq 1 60); do
     grep -q "\"event\": \"ready\"" "logs/stage1d/${name}_serve.log" && { ok=1; break; }
     sleep 5
   done
-  if [ $ok -ne 1 ]; then echo "BOOT_TIMEOUT $name"; tail -5 "logs/stage1d/${name}_serve.log"; return 1; fi
+  if [ $ok -ne 1 ]; then echo "BOOT_TIMEOUT $name"; tail -5 "logs/stage1d/${name}_serve.log"; fail=1; fi
   # wait until the HTTP server actually accepts
   local up=0
+  if [ $fail -eq 0 ]; then
   for i in $(seq 1 20); do
     curl -s -m 3 "http://127.0.0.1:${port}/v1/agent/tasks/0" >/dev/null 2>&1 && { up=1; break; }
     sleep 2
   done
-  if [ $up -ne 1 ]; then echo "HTTP_NOT_LISTENING $name"; return 1; fi
+  if [ $up -ne 1 ]; then echo "HTTP_NOT_LISTENING $name"; fail=1; fi
+  fi
   # component health gate (A2-D5): a green engine must never imply a working tool path
+  if [ $fail -eq 0 ]; then
   HEALTH=$(curl -s -m 5 "http://127.0.0.1:${port}/health")
   echo "health: $HEALTH"
-  echo "$HEALTH" | grep -qE '"tool_execution_ready":[[:space:]]*true' || { echo "TOOL_NOT_READY $name"; return 1; }
+  echo "$HEALTH" | grep -qE '"tool_execution_ready":[[:space:]]*true' || { echo "TOOL_NOT_READY $name"; fail=1; }
+  fi
+  if [ $fail -eq 0 ]; then
   for rep in 1 2 3; do
     echo "--- rep $rep $(date +%T) ---"
     timeout 240 "$PY" experiments/swarm4.py "$port" 2>&1 | tee "logs/stage1d/${name}_swarm_rep${rep}.log" | grep -E "ASSERT|final" | head -6
@@ -54,9 +59,12 @@ run_cell() {
   echo "jail_exit1=$(grep -c '\"exit\": 1' /tmp/gcpu_serve-gcpu_fe_${port}/jail.jsonl 2>/dev/null) jail_ok=$(grep -c '\"exit\": 0' /tmp/gcpu_serve-gcpu_fe_${port}/jail.jsonl 2>/dev/null)"
   PROV=/tmp/gcpu_serve-gcpu_fe_${port}/jail.jsonl
   echo "canary_pass=$(grep '\"event\": \"canary\"' "$PROV" 2>/dev/null | grep -c '\"ok\": true') canary_total=$(grep -c '\"event\": \"canary\"' "$PROV" 2>/dev/null) delivered=$(grep -c '\"delivered\": true' "$PROV" 2>/dev/null) undelivered=$(grep -c '\"delivered\": false' "$PROV" 2>/dev/null) modes=$(grep -o '\"mode\": \"[a-z_]*\"' "$PROV" 2>/dev/null | sort -u | paste -sd, -)"
+  fi
+  # ALWAYS tear down: early returns used to strand a hung serve holding VRAM (instr2 46826).
   pgrep -f "gcpu_serve.py.*--port $port" | xargs -r kill -9
   pgrep -f "gcpu_fe_$port" | xargs -r kill -9
   sleep 8
+  return $fail
 }
 
 run_cell A2d 0 8861 0.85 32768
