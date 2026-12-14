@@ -63,6 +63,7 @@ def main():
     ap.add_argument("--port", type=int, required=True)
     ap.add_argument("--dir", required=True)
     ap.add_argument("--batches", type=int, default=25)
+    ap.add_argument("--tasks", type=int, default=0, help="override: ceil(tasks/4) batches, last batch partial")
     ap.add_argument("--delay", type=int, default=10)
     ap.add_argument("--seed", type=int, default=20261213)
     a = ap.parse_args()
@@ -85,9 +86,12 @@ def main():
     sh.start()
     t0 = time.time()
     n_done = 0
+    nb = (a.tasks + 3) // 4 if a.tasks else a.batches
+    total = a.tasks if a.tasks else a.batches * 4
+    done = 0
     with open(f"{a.dir}/soak_results.jsonl", "w") as out:
-        for b in range(a.batches):
-            batch = [(gen(rng)) for _ in range(4)]
+        for b in range(nb):
+            batch = [(gen(rng)) for _ in range(min(4, total - done))]
             pairs = []
             for cmd, want in batch:
                 tid = post(a.port, cmd)
@@ -104,12 +108,13 @@ def main():
                 n_done += r["exact_match"]
                 out.write(json.dumps(r) + "\n")
                 out.flush()
-            print(f"batch {b+1}/{a.batches} exact={sum(1 for p in pairs if res[p[0]]['exact_match'])}/4 "
+            done += len(pairs)
+            print(f"batch {b+1}/{nb} exact={sum(1 for p in pairs if res[p[0]]['exact_match'])}/{len(pairs)} "
                   f"elapsed={time.time()-t0:.0f}s", flush=True)
-            if b + 1 < a.batches:
+            if b + 1 < nb:
                 time.sleep(a.delay)
     stop.set()
-    print(f"soak harness done: {n_done}/{a.batches*4} exact, wall {time.time()-t0:.0f}s")
+    print(f"soak harness done: {n_done}/{total} exact, wall {time.time()-t0:.0f}s")
 
 
 if __name__ == "__main__":
