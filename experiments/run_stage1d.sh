@@ -31,13 +31,19 @@ run_cell() {
     sleep 2
   done
   if [ $up -ne 1 ]; then echo "HTTP_NOT_LISTENING $name"; return 1; fi
+  # component health gate (A2-D5): a green engine must never imply a working tool path
+  HEALTH=$(curl -s -m 5 "http://127.0.0.1:${port}/health")
+  echo "health: $HEALTH"
+  echo "$HEALTH" | grep -q '"tool_execution_ready": true' || { echo "TOOL_NOT_READY $name"; return 1; }
   for rep in 1 2 3; do
     echo "--- rep $rep $(date +%T) ---"
     timeout 240 "$PY" experiments/swarm4.py "$port" 2>&1 | tee "logs/stage1d/${name}_swarm_rep${rep}.log" | grep -E "ASSERT|final" | head -6
     echo "rep_rc=${PIPESTATUS[0]}"
   done
-  # jail health: exit=1 rate on python3 commands in the jail log
+  # jail health: exit=1 rate on python3 commands in the jail log (jail_ok includes the startup canary record)
   echo "jail_exit1=$(grep -c '\"exit\": 1' /tmp/gcpu_serve-gcpu_fe_${port}/jail.jsonl 2>/dev/null) jail_ok=$(grep -c '\"exit\": 0' /tmp/gcpu_serve-gcpu_fe_${port}/jail.jsonl 2>/dev/null)"
+  PROV=/tmp/gcpu_serve-gcpu_fe_${port}/jail.jsonl
+  echo "canary_pass=$(grep '\"event\": \"canary\"' "$PROV" 2>/dev/null | grep -c '\"ok\": true') canary_total=$(grep -c '\"event\": \"canary\"' "$PROV" 2>/dev/null) delivered=$(grep -c '\"delivered\": true' "$PROV" 2>/dev/null) undelivered=$(grep -c '\"delivered\": false' "$PROV" 2>/dev/null) modes=$(grep -o '\"mode\": \"[a-z_]*\"' "$PROV" 2>/dev/null | sort -u | paste -sd, -)"
   pgrep -f "gcpu_serve.py.*--port $port" | xargs -r kill -9
   pgrep -f "gcpu_fe_$port" | xargs -r kill -9
   sleep 8

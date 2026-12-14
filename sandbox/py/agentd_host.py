@@ -267,11 +267,12 @@ class WorkspaceExport:
         return self.done
 
 
-def jail_worker(name, log=None, limits=None, poll_s=0.0005, threads=8):
+def jail_worker(name, log=None, limits=None, poll_s=0.0005, threads=8, canary=True):
     """Answer agentd's jail requests with the bubblewrap jail (+ egress proxy for NET). Runs until stopped.
     Requests are copied out of their ring slot (freeing it) and run concurrently on `threads` threads, so one slow
     command (a 120 s test run) does not hold up every other agent's host calls. agentd matches each response to its
     agent by (agent, task id): responses need not come back in request order. threads=1: one call at a time."""
+    import hashlib
     import sys
     import threading
     from concurrent.futures import ThreadPoolExecutor
@@ -284,8 +285,18 @@ def jail_worker(name, log=None, limits=None, poll_s=0.0005, threads=8):
     lim = dict(wall_s=120, cpu_s=120, disk="1g")
     lim.update(limits or {})
     jl_off, jl_net = jail.Jail(limits=lim), jail.Jail(net_sock=sock, limits=lim)
+    mode = "userns" if jl_off.userns else "jail_fallback"
     pub, logl = threading.Lock(), threading.Lock()
     any_net = {}
+
+    def wlog(rec):                                           # one provenance record per line (A2-D5)
+        if not log:
+            return
+        try:
+            with logl, open(log, "a") as f:
+                f.write(json.dumps(rec) + "\n")
+        except Exception as ex:  # noqa: BLE001
+            print("jail_worker: log:", repr(ex), file=sys.stderr, flush=True)
 
     def jail_any():                                       # approved network calls: any public host
         if "j" not in any_net:
@@ -310,14 +321,12 @@ def jail_worker(name, log=None, limits=None, poll_s=0.0005, threads=8):
         else:
             res = (jnet if net else jl_off).run("exec 2>&1; cd /workspace; " + cmd, files=files, shell="/bin/bash")
         publish(task, agent, call, res)                   # last step that may fail: exactly one answer per call
-        if log:
-            try:
-                with logl, open(log, "a") as f:
-                    f.write(json.dumps(dict(t=time.time(), task=task, call=call, tool=tname, net=net, approved=approved,
-                                            cmd=cmd[:300], exit=res["exit"], wall=round(time.time() - t0, 3),
-                                            changed=len(res["changed"]), deleted=len(res["deleted"]), files_in=len(files))) + "\n")
-            except Exception as ex:  # noqa: BLE001
-                print("jail_worker: log:", repr(ex), file=sys.stderr, flush=True)
+        outb_ = res["out"].encode("utf-8", "replace")     # execution provenance per invocation (A2-D5 item 1)
+        wlog(dict(t=time.time(), task=task, call=call, agent=agent, tool=tname, net=net, approved=approved,
+                  mode=mode, place=place, cmd=cmd[:300], exit=res["exit"], killed=res["killed"],
+                  out_len=len(outb_), out_sha256=hashlib.sha256(outb_).hexdigest(),
+                  wall=round(time.time() - t0, 3), delivered=True, result_delivered=True,
+                  changed=len(res["changed"]), deleted=len(res["deleted"]), files_in=len(files)))
 
     def publish(task, agent, call, res):
         outb = res["out"].encode("utf-8", "replace")
@@ -354,10 +363,32 @@ def jail_worker(name, log=None, limits=None, poll_s=0.0005, threads=8):
         except Exception as ex:  # noqa: BLE001 - one failed call must not stop the worker, nor leave its agent waiting
             print("jail_worker: request failed:", repr(ex), file=sys.stderr, flush=True)
             try:
-                publish(a[0], a[1], a[2], dict(out="Error: the host could not run this call (%s)." % type(ex).__name__,
-                                               exit=1, killed=False, changed={}, deleted=[]))
+                res = dict(out="Error: the host could not run this call (%s)." % type(ex).__name__,
+                           exit=1, killed=False, changed={}, deleted=[])
+                publish(a[0], a[1], a[2], res)
+                wlog(dict(t=time.time(), task=a[0], call=a[2], agent=a[1], mode=mode, exit=1, killed=False,
+                          out_len=len(res["out"]), out_sha256=hashlib.sha256(res["out"].encode()).hexdigest(),
+                          delivered=True, infra_error=repr(ex)[:200]))
             except Exception as ex2:  # noqa: BLE001
+                wlog(dict(t=time.time(), task=a[0], call=a[2], agent=a[1], mode=mode, delivered=False,
+                          infra_error=repr(ex2)[:200]))
                 print("jail_worker: could not answer:", repr(ex2), file=sys.stderr, flush=True)
+
+    if canary:                                             # A2-D5 item 2: startup jail canary through the real
+        t0 = time.time()                                   # pipeline, before any agent sees the tool as available
+        try:
+            cr = jl_off.run('exec 2>&1; cd /workspace; python3 -c "print(7919 * 104729)"', files={}, shell="/bin/bash")
+            cout = (cr["out"] or "").strip()
+            cok = cr["exit"] == 0 and cout == "829348951"
+        except Exception as ex:  # noqa: BLE001
+            cr, cout, cok = dict(exit=None), repr(ex), False
+        rec = dict(event="canary", t=time.time(), canary=True, ok=cok, exit=cr["exit"], out=cout[:80],
+                   mode=mode, wall=round(time.time() - t0, 3), pid=os.getpid())
+        print(json.dumps(rec), flush=True)
+        wlog(rec)
+        if not cok:
+            print("jail_worker: CANARY FAILED: tool subsystem UNVERIFIED — soak/acceptance runs must be "
+                  "labelled INVALID_INFRA until this passes", file=sys.stderr, flush=True)
 
     pool = ThreadPoolExecutor(max_workers=max(1, threads))
     head = r.g64("jq_head")

@@ -201,6 +201,16 @@ class Runtime:
             pass
         return None
 
+    def jail_canary(self):
+        """Last canary record from jail.out (agentd_host.jail_worker prints it at startup)."""
+        try:
+            for line in reversed(open(os.path.join(self.a.log_dir, "jail.out")).read().splitlines()):
+                if '"event": "canary"' in line:
+                    return json.loads(line)
+        except (OSError, ValueError):
+            pass
+        return None
+
     def mark_serving(self):
         """CPU baselines once the HTTP server is up (startup work - imports, tokenizer load - is reported apart)."""
         self.cpu0["server"] = cpu_s(os.getpid())
@@ -321,7 +331,14 @@ def create_app(rt, chat, agents, model_name, auth=None):
 
     @app.get("/health")
     async def health():
-        return {"ok": True, "auth_enabled": auth.enabled}
+        c = rt.jail_canary()                                # component health (A2-D5 item 2): a green engine
+        jail_alive = rt.jail is not None and rt.jail.poll() is None   # must never imply a working tool path
+        return {"ok": True, "auth_enabled": auth.enabled,
+                "engine_ready": rt.t_ready is not None, "agentd_ready": rt.t_ready is not None,
+                "jail_ready": c is not None, "jail_mode": c["mode"] if c else None,
+                "jail_canary_ok": bool(c and c.get("ok")), "jail_alive": jail_alive,
+                "jail_restarts": rt.jail_restarts,
+                "tool_execution_ready": bool(jail_alive and c and c.get("ok"))}
 
     @app.post("/v1/chat/completions")
     async def chat_completions(request: Request):
