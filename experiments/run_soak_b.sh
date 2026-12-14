@@ -38,6 +38,7 @@ boot_gate() { # name port -> sets fail var via return
 run_block() { # name port mode_env expect_mode
   local name=$1 port=$2 mode_env=$3 want=$4 fail=0
   echo "=== BLOCK $name port=$port expect_mode=$want $(date +%T) ==="
+  mkdir -p "$D/$name"
   [ -n "$mode_env" ] && export GCPU_JAIL_NO_USERNS=1 || unset GCPU_JAIL_NO_USERNS
   boot_gate "$name" "$port" || fail=1
   if [ $fail -eq 0 ]; then
