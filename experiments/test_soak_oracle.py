@@ -4,19 +4,27 @@ Each test injects exactly one fault into an otherwise-PASS scenario and asserts
 the fault's taxonomy label appears (and for the clean control, that no finding
 appears at all). Run: python3 test_soak_oracle.py
 """
+import hashlib
 import sys
 from soak_oracle import reconcile
 
 MODE = "userns"
 
 
+def outh(want):
+    return hashlib.sha256((want + "\n").encode()).hexdigest()
+
+
 def clean():
     harness = [dict(tid=1, expected="125250", calls=2, status="finished", final="...125250...", exact_match=True),
                dict(tid=2, expected="143", calls=1, status="finished", final="...143...", exact_match=True)]
     prov = [dict(event="canary", kind="jail_exec", ok=True, pid=100, mode=MODE),
-            dict(task=1, call=1, mode=MODE, result_published=True, truncated=False, pub_len=9),
-            dict(task=1, call=2, mode=MODE, result_published=True, truncated=False, pub_len=9),
-            dict(task=2, call=1, mode=MODE, result_published=True, truncated=False, pub_len=3)]
+            dict(task=1, call=1, call_uid="1:1", mode=MODE, result_published=True, truncated=False, pub_len=9,
+                 exit=0, killed=False, out_sha256=outh("125250")),
+            dict(task=1, call=2, call_uid="1:2", mode=MODE, result_published=True, truncated=False, pub_len=9,
+                 exit=0, killed=False, out_sha256=outh("125250")),
+            dict(task=2, call=1, call_uid="1:3", mode=MODE, result_published=True, truncated=False, pub_len=3,
+                 exit=0, killed=False, out_sha256=outh("143"))]
     health = [dict(jail_restarts=0, tool_execution_ready=True, jail_canary_gen_match=True, jail_mode=MODE)]
     return harness, prov, health
 
@@ -120,6 +128,48 @@ def main():
     # fault: zero health samples
     h, p, he = clean()
     rc += check("no health samples", reconcile(h, p, [], MODE)[0], want="FAIL_OBSERVABILITY")
+
+    # ---- strengthened-contract injections (ChatGPT 2026-12-13 audit) ----
+    # fault: near-miss answer containment (expected 142, actual 1420-style)
+    h, p, he = clean()
+    h[1]["final"] = "the output is 1430"   # contains '143' as substring only
+    rc += check("near-miss answer 1430 for 143", reconcile(h, p, he, MODE)[0], want="FAIL_EXACT_ANSWER")
+
+    # fault: registered task total not met (99 of 100)
+    h, p, he = clean()
+    rc += check("task total 2 < expected 3",
+                reconcile(h, p, he, MODE, expect_tasks=3)[0], want="FAIL_OBSERVABILITY")
+
+    # fault: correct answer but ZERO tool calls (model hallucinated the answer)
+    h, p, he = clean()
+    h[1]["calls"] = 0
+    p = [r for r in p if r.get("task") != 2]
+    rc += check("correct answer, zero executions", reconcile(h, p, he, MODE)[0], want="FAIL_MISSING_EXECUTION")
+
+    # fault: published result whose command exited nonzero
+    h, p, he = clean()
+    p[3]["exit"] = 1
+    rc += check("nonzero exit published", reconcile(h, p, he, MODE)[0], want="FAIL_TOOL_EXECUTION")
+
+    # fault: duplicate call id with otherwise matching shape
+    h, p, he = clean()
+    p.append(dict(p[3]))
+    rc += check("duplicate call id", reconcile(h, p, he, MODE)[0], want="FAIL_OBSERVABILITY")
+
+    # fault: task status other than finished
+    h, p, he = clean()
+    h[1]["status"] = "timeout"
+    rc += check("task not finished", reconcile(h, p, he, MODE)[0], want="FAIL_AGENT_LIVENESS")
+
+    # fault: health sample missing a required field
+    h, p, he = clean()
+    he.append(dict(jail_restarts=0, tool_execution_ready=True, jail_canary_gen_match=True))
+    rc += check("health missing required field", reconcile(h, p, he, MODE)[0], want="FAIL_OBSERVABILITY")
+
+    # fault: published output bytes do not hash to the expected answer
+    h, p, he = clean()
+    p[3]["out_sha256"] = hashlib.sha256(b"999\n").hexdigest()
+    rc += check("out_sha256 mismatch vs expected", reconcile(h, p, he, MODE)[0], want="FAIL_RESULT_PUBLICATION")
 
     print("RESULT:", "ALL PASS" if rc == 0 else f"{rc} FAILURES")
     sys.exit(1 if rc else 0)

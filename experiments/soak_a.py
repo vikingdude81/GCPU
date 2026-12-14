@@ -8,11 +8,18 @@ Artifacts written to --dir: soak_results.jsonl (harness truth), soak_health.json
 import argparse
 import json
 import random
+import re
 import threading
 import time
 import urllib.request
 
 TEMPLATES = 4
+
+
+def token_match(want, final):
+    """strict answer match: expected must appear as a standalone alphanumeric
+    token (substring containment would accept '1420' for '142')."""
+    return bool(re.search(rf"(?<![0-9A-Za-z]){re.escape(want)}(?![0-9A-Za-z])", final or ""))
 
 
 def gen(rng):
@@ -104,7 +111,7 @@ def main():
             for tid, cmd, want in pairs:
                 r = res[tid]
                 r.update(prompt=cmd, expected=want, batch=b)
-                r["exact_match"] = want in (r.get("final") or "")
+                r["exact_match"] = token_match(want, r.get("final") or "")
                 n_done += r["exact_match"]
                 out.write(json.dumps(r) + "\n")
                 out.flush()

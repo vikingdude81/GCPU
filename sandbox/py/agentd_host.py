@@ -288,12 +288,17 @@ def jail_worker(name, log=None, limits=None, poll_s=0.0005, threads=8, canary=Tr
     mode = "userns" if jl_off.userns else "jail_fallback"
     pub, logl = threading.Lock(), threading.Lock()
     any_net = {}
+    _wseq = 0                                                  # monotonic wlog sequence (server-side record ids)
 
     def wlog(rec):                                           # one provenance record per line (A2-D5)
         if not log:
             return
         try:
             with logl, open(log, "a") as f:
+                nonlocal _wseq
+                rec = dict(rec)
+                rec.setdefault("call_uid", "%d:%d" % (os.getpid(), _wseq))  # server-issued unique record id (reliability audit 2026-12-13): agent-provided call index is NOT unique (model may repeat it)
+                _wseq += 1
                 f.write(json.dumps(rec) + "\n")
         except Exception as ex:  # noqa: BLE001
             print("jail_worker: log:", repr(ex), file=sys.stderr, flush=True)
